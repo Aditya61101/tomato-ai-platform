@@ -1,0 +1,101 @@
+x-backend: &backend
+  build: .
+  image: tomato-platform:phase0
+  init: true
+
+x-database-url: &database-url "postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/tomato"
+
+x-runtime: &runtime
+  DATABASE_URL: *database-url
+  REDIS_URL: ${TOMATO_CONTAINER_REDIS_URL:-redis://redis:6379/0}
+  API_KEY_PEPPER: ${API_KEY_PEPPER:-}
+
+x-dependencies: &dependencies
+  db:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+x-ready: &ready
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+  interval: 5s
+  timeout: 4s
+  retries: 12
+  start_period: 5s
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.2-pg17
+    environment:
+      POSTGRES_DB: tomato
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4.12-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:56379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    profiles: ["tools"]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+
+  gateway:
+    <<: *backend
+    command: ["uvicorn", "tomato.gateway.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *runtime
+      ENABLE_EVAL_HOOKS: ${ENABLE_EVAL_HOOKS:-false}
+      PROVIDER_ROUTES: ${PROVIDER_ROUTES:-[]}
+      USD_TO_INR: ${USD_TO_INR:-85.00}
+      PROVIDER_CONNECT_TIMEOUT_SECONDS: ${PROVIDER_CONNECT_TIMEOUT_SECONDS:-5}
+      PROVIDER_READ_TIMEOUT_SECONDS: ${PROVIDER_READ_TIMEOUT_SECONDS:-20}
+      PROVIDER_DEADLINE_SECONDS: ${PROVIDER_DEADLINE_SECONDS:-60}
+      OPENAI_CHAT_API_KEY: ${OPENAI_CHAT_API_KEY:-}
+      OPENAI_CHAT_BASE_URL: ${OPENAI_CHAT_BASE_URL:-https://api.openai.com/v1/}
+      AZURE_OPENAI_CHAT_API_KEY: ${AZURE_OPENAI_CHAT_API_KEY:-}
+      AZURE_OPENAI_CHAT_BASE_URL: ${AZURE_OPENAI_CHAT_BASE_URL:-}
+      GEMINI_CHAT_API_KEY: ${GEMINI_CHAT_API_KEY:-}
+      GEMINI_CHAT_BASE_URL: ${GEMINI_CHAT_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on: *dependencies
+    healthcheck: *ready
+
+  control:
+    <<: *backend
+    command: ["uvicorn", "tomato.control.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *runtime
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on: *dependencies
+    healthcheck: *ready
+
+volumes:
+  postgres-data:
+  redis-data:
