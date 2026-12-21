@@ -68,21 +68,6 @@ uv run --locked uvicorn tomato.gateway.app:create_app --factory --port 8000 --re
 uv run --locked uvicorn tomato.control.app:create_app --factory --port 8001 --reload --no-access-log
 ```
 
-### Use Redis from WSL2
-
-For Gateway and Control running directly from Windows, start Redis in your WSL2 distro when needed and set `REDIS_URL=redis://127.0.0.1:6379/0` in `.env` if WSL forwards your Redis port to Windows localhost. Adjust the URL if your Redis uses a different port or requires credentials. Start only the Compose database and follow the hot-reload commands above.
-
-```powershell
-docker compose up -d --wait db
-uv run --locked alembic upgrade head
-```
-
-If both app containers can reach your WSL Redis through Docker Desktop's host bridge, set `TOMATO_CONTAINER_REDIS_URL` in `.env` to the reachable address, for example `redis://host.docker.internal:6379/0`. Start the database and apply migrations first, then start the apps with `docker compose up -d --wait --build --no-deps gateway control`. Ready checks will stay unavailable until the configured Redis responds.
-
-### Inspect PostgreSQL in DataGrip
-
-Create a PostgreSQL data source for `127.0.0.1:55432` with database `tomato`, user `tomato`, and the value of `POSTGRES_PASSWORD` from `.env`. Test the connection and expand the `public` schema to see `teams`, `api_keys`, and `alembic_version`.
-
 ### Create a team and test chat
 
 The control plane's Swagger UI is at [localhost:8001/docs](http://127.0.0.1:8001/docs). With both services running, issue a team key from PowerShell in the repo root.

@@ -17,7 +17,7 @@ Live provider calls require configured generation credentials and explicit opt-i
 
 ### Local verification record
 
-The backend image built with Python 3.13.15. The dedicated Compose stack started PostgreSQL and Redis, applied the migration explicitly, and both FastAPI services passed liveness and readiness. Over loopback, evaluator provisioning issued a key, the gateway accepted it, and the control plane read the same team from PostgreSQL. The dedicated PostgreSQL test schema passed the Alembic round trip and drift check. The Windows/WSL2 Redis configuration is documented and was outside this verification run.
+The backend image built with Python 3.13.15. The dedicated Compose stack started PostgreSQL and Redis, applied the migration explicitly, and both FastAPI services passed liveness and readiness. Over loopback, evaluator provisioning issued a key, the gateway accepted it, and the control plane read the same team from PostgreSQL. The dedicated PostgreSQL test schema passed the Alembic round trip and drift check.
 
 The deterministic suite passed 53 tests. The three paid smoke cases for Azure OpenAI, OpenAI and Gemini were skipped because no live credentials were available. Ruff lint and format checks and Compose configuration validation passed.
 
