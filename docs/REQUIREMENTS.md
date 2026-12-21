@@ -2,10 +2,10 @@
 
 Tomato centralizes LLM access for 40 product teams. The gateway serves the OpenAI Chat Completions contract, and the control plane manages teams, credentials, policies and eventually prompt and evaluation configuration. Priorities include correctness under concurrency, measurable reliability, privacy and reproducible deployment.
 
-| Milestone | Requirement | Phase 0 status |
+| Milestone | Requirement | Current status |
 | --- | --- | --- |
-| M1 | OpenAI-compatible chat completions and SSE, tool calls, two real generation providers, per-team API keys | Text chat and basic tools and SSE implemented. Azure OpenAI or OpenAI and Gemini adapters implemented. Live verification and full cross-provider tool lifecycle remain open. |
-| M2 | Cheapest, fastest and best-quality routing, fallback on 429, 5xx and timeout, bounded retry/backoff, circuit breaker and per-request chaos | Deterministic alias and default routing implemented. Runtime policy ranking and resilience planned. |
+| M1 | OpenAI-compatible chat completions and SSE, tool calls, two real generation providers, per-team API keys | Text, streaming, tool calls and tool continuation implemented. Deployment-specific opaque metadata retains its origin. See the Phase 1 report for live evidence. |
+| M2 | Cheapest, fastest and best-quality routing, fallback on 429, 5xx and timeout, bounded retry/backoff, circuit breaker and per-request chaos | Implemented with a shared logical deadline and Redis-backed provider health. See the Phase 1 report for verification. |
 | M3 | INR and token budgets, per-key RPM and HTTP 429 enforcement, settlement with actual usage | Policy fields and reported usage implemented. Distributed enforcement, reservations and settlement planned. |
 | M4 | Semantic cache, similarity threshold, TTL, tenant isolation, cache safety and hit-rate measurement | pgvector enabled by migration. Azure OpenAI embeddings, safe lookup and metrics planned. |
 | M5 | Redact phone, email, Aadhaar and PAN before calls and logging. Enforce blocked topics, validate output JSON schema, run exactly one repair on invalid output | Basic text redaction and stored topics implemented. Nested content, topic enforcement and schema repair planned. |

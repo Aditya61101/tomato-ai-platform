@@ -8,6 +8,22 @@ from tomato.control.app import ControlSettings
 from tomato.gateway.providers.config import GatewaySettings
 
 
+def test_legacy_azure_settings_resolve_canonical_v1(monkeypatch):
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "legacy-test-key")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://resource.openai.azure.com/")
+    monkeypatch.setenv("AZURE_OPENAI_CHAT_API_KEY", "")
+    monkeypatch.setenv("AZURE_OPENAI_CHAT_BASE_URL", "")
+    settings = GatewaySettings(
+        _env_file=None,
+        **SERVICE_CONFIG,
+        provider_routes=[ROUTES[2] | {"enabled": True}],
+    )
+    assert settings.azure_openai_chat_api_key.get_secret_value() == "legacy-test-key"
+    assert (
+        str(settings.azure_openai_chat_base_url) == "https://resource.openai.azure.com/openai/v1/"
+    )
+
+
 def test_defaults():
     settings = GatewaySettings(_env_file=None, **SERVICE_CONFIG)
     assert settings.enable_eval_hooks is False

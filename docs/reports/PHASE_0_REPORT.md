@@ -17,16 +17,16 @@ The gateway uses HTTPX for upstream calls so it can check HTTP status before sta
 
 ## Schema and code map
 
-Alembic revision [`0001_foundation`](../migrations/versions/0001_foundation.py) enables pgvector and creates `teams` and `api_keys`. Teams store status, routing policy, exact-decimal INR and integer token budget fields, and blocked topics. Keys have an indexed team foreign key, a unique HMAC-SHA256 digest, a display prefix, status, RPM and optional expiry. Key secrets are generated at issuance and the API returns plaintext once. Alembic tracks the applied revision in `alembic_version`.
+Alembic revision [`0001_foundation`](../../migrations/versions/0001_foundation.py) enables pgvector and creates `teams` and `api_keys`. Teams store status, routing policy, exact-decimal INR and integer token budget fields, and blocked topics. Keys have an indexed team foreign key, a unique HMAC-SHA256 digest, a display prefix, status, RPM and optional expiry. Key secrets are generated at issuance and the API returns plaintext once. Alembic tracks the applied revision in `alembic_version`.
 
 | Files | Responsibility |
 | --- | --- |
-| [`tomato/gateway/`](../tomato/gateway/) | Chat and evaluator routes, provider capability checks, transport, SSE and text redaction. |
-| [`tomato/control/app.py`](../tomato/control/app.py) | Administrative team and key operations. |
-| [`tomato/contracts/`](../tomato/contracts/), [`tomato/db/`](../tomato/db/), [`tomato/runtime.py`](../tomato/runtime.py) | Request and response types, models, key generation and authentication, shared resource lifecycle and health endpoints. |
-| [`pyproject.toml`](../pyproject.toml), [`uv.lock`](../uv.lock), [`Dockerfile`](../Dockerfile), [`compose.yaml`](../compose.yaml), [`.env.example`](../.env.example) | Interpreter, dependency, image and local configuration. |
-| [`tests/`](../tests/), [`scripts/smoke.py`](../scripts/smoke.py), [`ci.yml`](../.github/workflows/ci.yml) | Deterministic tests, opt-in live coverage, gateway smoke script and CI. |
-| [`AGENTS.md`](../AGENTS.md), [engineering specifications](./REQUIREMENTS.md), [`README.md`](../README.md) | Engineering constraints, requirements, service boundaries, data model, API contracts, acceptance evidence and local setup. |
+| [`tomato/gateway/`](../../tomato/gateway/) | Chat and evaluator routes, provider capability checks, transport, SSE and text redaction. |
+| [`tomato/control/app.py`](../../tomato/control/app.py) | Administrative team and key operations. |
+| [`tomato/contracts/`](../../tomato/contracts/), [`tomato/db/`](../../tomato/db/), [`tomato/runtime.py`](../../tomato/runtime.py) | Request and response types, models, key generation and authentication, shared resource lifecycle and health endpoints. |
+| [`pyproject.toml`](../../pyproject.toml), [`uv.lock`](../../uv.lock), [`Dockerfile`](../../Dockerfile), [`compose.yaml`](../../compose.yaml), [`.env.example`](../../.env.example) | Interpreter, dependency, image and local configuration. |
+| [`tests/`](../../tests/), [`scripts/smoke.py`](../../scripts/smoke.py), [`ci.yml`](../../.github/workflows/ci.yml) | Deterministic tests, opt-in live coverage, gateway smoke script and CI. |
+| [`AGENTS.md`](../../AGENTS.md), [engineering specifications](../REQUIREMENTS.md), [`README.md`](../../README.md) | Engineering constraints, requirements, service boundaries, data model, API contracts, acceptance evidence and local setup. |
 
 ## Verification record
 
@@ -58,7 +58,7 @@ docker compose exec -T redis redis-cli ping
 
 ## Reproduce locally
 
-Create `.env` from `.env.example` if needed and set `API_KEY_PEPPER` and `ADMIN_TOKEN` to independent generated secrets. Follow the [local setup and verification guide](../README.md#local-setup) for provider routes, evaluator activation, test database setup, and the PowerShell and Bash live opt-in commands.
+Create `.env` from `.env.example` if needed and set `POSTGRES_PASSWORD`, `API_KEY_PEPPER` and `ADMIN_TOKEN` to independent generated secrets. Follow the [local setup and verification guide](../../README.md#local-setup) for provider routes, evaluator activation, test database setup, and the PowerShell and Bash live opt-in commands.
 
 ```powershell
 uv python install 3.13.15

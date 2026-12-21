@@ -4,63 +4,94 @@ from collections.abc import AsyncGenerator, AsyncIterator
 
 import httpx
 from anyio import CancelScope
-from pydantic import ValidationError
 
 from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk
-from tomato.gateway.providers.base import ProviderError
 from tomato.gateway.providers.config import GatewaySettings, ProviderName, RouteConfig
+from tomato.gateway.resilience.errors import ProviderError, retry_after_seconds
+
+SAFETY_CODES = {
+    "content_filter",
+    "content_policy_violation",
+    "responsibleaipolicyviolation",
+    "prohibited_content",
+    "safety",
+}
 
 
-def protocol_error() -> ProviderError:
-    return ProviderError(
-        502, "provider_protocol_error", "Invalid upstream response.", "server_error"
-    )
+def is_safety_error(frame: object) -> bool:
+    error = frame.get("error") if isinstance(frame, dict) else None
+    if not isinstance(error, dict):
+        return False
+    inner = error.get("innererror")
+    codes = [error.get("code"), inner.get("code") if isinstance(inner, dict) else None]
+    return any(isinstance(code, str) and code.casefold() in SAFETY_CODES for code in codes)
 
 
-def timeout_error() -> ProviderError:
-    return ProviderError(504, "provider_timeout", "The provider timed out.", "server_error")
-
-
-def transport_error() -> ProviderError:
-    return ProviderError(
-        502, "provider_unreachable", "The provider connection failed.", "server_error"
-    )
-
-
-def check_status(response: httpx.Response) -> None:
+async def check_status(response: httpx.Response) -> None:
     status = response.status_code
     if response.is_success:
         return
     if status == 429:
         raise ProviderError(
-            429, "provider_rate_limit", "The provider is rate limited.", "rate_limit_error"
+            "rate_limit",
+            upstream_status=status,
+            retry_after=retry_after_seconds(response.headers.get("Retry-After")),
         )
     if status in (408, 504):
-        raise timeout_error()
+        raise ProviderError(
+            "timeout",
+            upstream_status=status,
+            retry_after=retry_after_seconds(response.headers.get("Retry-After")),
+        )
+    if status in (400, 403, 422):
+        try:
+            async with asyncio.timeout(0.25):
+                frame = json.loads(await read_limited(response, 65536))
+        except (ValueError, RecursionError, ProviderError, TimeoutError, httpx.HTTPError):
+            frame = None
+        if is_safety_error(frame):
+            raise ProviderError("safety", upstream_status=status)
     if status in (400, 413, 422):
-        raise ProviderError(400, "provider_rejected_request", "The provider rejected the request.")
-    raise ProviderError(
-        502, "provider_error", "The provider could not complete the request.", "server_error"
-    )
+        raise ProviderError("request_rejected", upstream_status=status)
+    if status >= 500:
+        raise ProviderError(
+            "upstream_server",
+            upstream_status=status,
+            retry_after=retry_after_seconds(response.headers.get("Retry-After")),
+        )
+    raise ProviderError("upstream_auth", upstream_status=status)
 
 
-async def sse_events(lines: AsyncIterator[str]) -> AsyncIterator[str]:
-    data: list[str] = []
-    async for line in lines:
-        if not line:
-            if data:
-                yield "\n".join(data)
+async def read_limited(response: httpx.Response, limit: int) -> bytes:
+    data = bytearray()
+    async for piece in response.aiter_bytes(8192):
+        if len(data) + len(piece) > limit:
+            raise ProviderError("protocol")
+        data.extend(piece)
+    return bytes(data)
+
+
+async def sse_events(pieces: AsyncIterator[bytes]) -> AsyncIterator[str]:
+    line = bytearray()
+    data = bytearray()
+    async for piece in pieces:
+        lines = piece.split(b"\n")
+        for index, part in enumerate(lines):
+            if len(data) + len(line) + len(part) > 1_048_576:
+                raise ProviderError("protocol")
+            line.extend(part)
+            if index == len(lines) - 1:
+                break
+            field, _, value = line.rstrip(b"\r").partition(b":")
+            if not line.rstrip(b"\r") and data:
+                yield data[:-1].decode("utf-8")
                 data.clear()
-            continue
-        field, separator, value = line.partition(":")
-        if field == "data":
-            data.append(value.removeprefix(" ") if separator else "")
+            elif field == b"data":
+                data.extend(value.removeprefix(b" ") + b"\n")
+            line.clear()
 
 
-def azure_stream_chunk(event: str) -> CompletionChunk:
-    frame = json.loads(event)
-    if not isinstance(frame, dict) or "error" in frame:
-        raise protocol_error()
+def azure_stream_chunk(frame: dict) -> CompletionChunk:
     choices = frame.get("choices")
     annotation = choices == [] and any(
         isinstance(frame.get(field), list)
@@ -76,6 +107,39 @@ def azure_stream_chunk(event: str) -> CompletionChunk:
     if annotation and frame.get("object") == "":
         frame["object"] = "chat.completion.chunk"
     return CompletionChunk.model_validate(frame)
+
+
+def index_gemini_tools(chunk: CompletionChunk, by_choice: dict[int, dict[str, int]]) -> None:
+    """Number tool calls where Gemini emits IDs without OpenAI delta indices."""
+    for choice in chunk.choices:
+        if not choice.delta.tool_calls:
+            if by_choice.get(choice.index) and choice.finish_reason == "stop":
+                choice.model_extra["provider_finish_reason"] = "stop"
+                choice.finish_reason = "tool_calls"
+            continue
+        indices = by_choice.setdefault(choice.index, {})
+        for call in choice.delta.tool_calls:
+            tool_id = call.get("id")
+            index = call.get("index")
+            if index is None:
+                if isinstance(tool_id, str) and tool_id:
+                    index = indices.get(tool_id, max(indices.values(), default=-1) + 1)
+                elif len(indices) == 1:
+                    index = next(iter(indices.values()))
+                else:
+                    raise ProviderError("protocol")
+                call["index"] = index
+            if type(index) is not int or index < 0:
+                raise ProviderError("protocol")
+            if isinstance(tool_id, str) and tool_id:
+                if indices.get(tool_id, index) != index or (
+                    tool_id not in indices and index in indices.values()
+                ):
+                    raise ProviderError("protocol")
+                indices[tool_id] = index
+        if indices and choice.finish_reason == "stop":
+            choice.model_extra["provider_finish_reason"] = "stop"
+            choice.finish_reason = "tool_calls"
 
 
 class CompatibleProvider:
@@ -96,6 +160,7 @@ class CompatibleProvider:
             if name == "azure_openai"
             else {"Authorization": f"Bearer {credential}"}
         )
+        headers["Accept-Encoding"] = "identity"
         self.client = httpx.AsyncClient(
             base_url=endpoint.rstrip("/") + "/",
             headers=headers,
@@ -113,27 +178,44 @@ class CompatibleProvider:
         if self.name == "gemini":
             # The compatibility endpoint uses max_tokens and the system role.
             if "max_completion_tokens" in payload:
-                raise ProviderError(400, "unsupported_parameter", "Use max_tokens for this model.")
+                raise ProviderError("request_rejected")
             if any(message.role == "developer" for message in request.messages):
-                raise ProviderError(
-                    400, "unsupported_parameter", "This model requires system messages."
-                )
+                raise ProviderError("request_rejected")
+        if request.stream and route.supports_stream_usage:
+            payload["stream_options"] = {"include_usage": True}
+        elif not route.supports_stream_usage:
+            payload.pop("stream_options", None)
         return payload
 
     async def complete(self, request: ChatRequest, route: RouteConfig) -> Completion:
         try:
-            async with asyncio.timeout(self.deadline):
-                response = await self.client.post(
-                    "chat/completions", json=self.payload(request, route)
-                )
-            check_status(response)
-            return Completion.model_validate_json(response.content)
+            async with (
+                asyncio.timeout(self.deadline),
+                self.client.stream(
+                    "POST", "chat/completions", json=self.payload(request, route)
+                ) as response,
+            ):
+                await check_status(response)
+                frame = json.loads(await read_limited(response, 8_388_608))
+                if is_safety_error(frame):
+                    raise ProviderError("safety")
+                completion = Completion.model_validate(frame)
+                if self.name == "gemini":
+                    for choice in completion.choices:
+                        if choice.message.tool_calls and choice.finish_reason == "stop":
+                            choice.model_extra["provider_finish_reason"] = "stop"
+                            choice.finish_reason = "tool_calls"
+                return completion
+        except httpx.ConnectTimeout:
+            raise ProviderError("connect_timeout") from None
+        except httpx.ReadTimeout:
+            raise ProviderError("read_timeout") from None
         except (TimeoutError, httpx.TimeoutException):
-            raise timeout_error() from None
+            raise ProviderError("timeout") from None
         except httpx.HTTPError:
-            raise transport_error() from None
-        except ValidationError:
-            raise protocol_error() from None
+            raise ProviderError("transport") from None
+        except (ValueError, RecursionError):
+            raise ProviderError("protocol") from None
 
     async def stream(
         self, request: ChatRequest, route: RouteConfig
@@ -149,15 +231,16 @@ class CompatibleProvider:
             )
             async with asyncio.timeout_at(deadline):
                 response = await self.client.send(upstream_request, stream=True)
-            check_status(response)
+                await check_status(response)
             if (
                 response.headers.get("content-type", "").split(";")[0].strip()
                 != "text/event-stream"
             ):
-                raise protocol_error()
+                raise ProviderError("protocol")
 
             finished = False
-            events = sse_events(response.aiter_lines())
+            tool_indices: dict[int, dict[str, int]] = {}
+            events = sse_events(response.aiter_bytes())
             while True:
                 # Each timeout scope ends before yielding control to the HTTP response.
                 async with asyncio.timeout_at(deadline):
@@ -165,22 +248,33 @@ class CompatibleProvider:
                 if event == "[DONE]" and finished:
                     return
                 if event is None or event == "[DONE]":
-                    raise protocol_error()
+                    raise ProviderError("protocol")
+                frame = json.loads(event)
+                if is_safety_error(frame):
+                    raise ProviderError("safety")
+                if not isinstance(frame, dict) or "error" in frame:
+                    raise ProviderError("protocol")
                 chunk = (
-                    azure_stream_chunk(event)
+                    azure_stream_chunk(frame)
                     if self.name == "azure_openai"
-                    else CompletionChunk.model_validate_json(event)
+                    else CompletionChunk.model_validate(frame)
                 )
+                if self.name == "gemini":
+                    index_gemini_tools(chunk, tool_indices)
                 finished |= any(
                     choice.index == 0 and choice.finish_reason for choice in chunk.choices
                 )
                 yield chunk
+        except httpx.ConnectTimeout:
+            raise ProviderError("connect_timeout") from None
+        except httpx.ReadTimeout:
+            raise ProviderError("read_timeout") from None
         except (TimeoutError, httpx.TimeoutException):
-            raise timeout_error() from None
+            raise ProviderError("timeout") from None
         except httpx.HTTPError:
-            raise transport_error() from None
-        except (ValidationError, json.JSONDecodeError):
-            raise protocol_error() from None
+            raise ProviderError("transport") from None
+        except (ValueError, RecursionError):
+            raise ProviderError("protocol") from None
         finally:
             if response is not None:
                 with CancelScope(shield=True):

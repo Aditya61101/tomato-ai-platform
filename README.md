@@ -1,8 +1,8 @@
 # Tomato AI Platform
 
-Tomato gives product teams one OpenAI-compatible chat endpoint and a separate API for managing teams, keys and policies. Phase 0 provides PostgreSQL-backed authentication, deterministic model selection, OpenAI/Azure OpenAI and Gemini adapters, basic SSE, and opt-in evaluator provisioning.
+Tomato gives product teams one OpenAI-compatible chat endpoint and a separate API for managing teams, keys and policies. Phase 1 adds team-based routing, bounded retries, compatible fallback, Redis circuit breakers, SSE failover before commitment, and function-tool continuation for Azure OpenAI, direct OpenAI and Gemini.
 
-See the [Phase 0 implementation report](docs/reports/PHASE_0_REPORT.md), [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), and [acceptance criteria](docs/ACCEPTANCE_CRITERIA.md).
+See the [Phase 1 report](docs/reports/PHASE_1_REPORT.md), [Phase 0 report](docs/reports/PHASE_0_REPORT.md), [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), and [acceptance criteria](docs/ACCEPTANCE_CRITERIA.md).
 
 ## Local setup
 
@@ -23,25 +23,27 @@ uv run --locked python -c "import secrets; [print(name + '=' + secrets.token_url
 
 #### Azure OpenAI
 
-If your `.env` already defines `AZURE_OPENAI_API_KEY`, add the gateway key alias below that entry. Set the chat base URL to your `AZURE_OPENAI_ENDPOINT` with `/openai/v1/` appended. Use the value of `AZURE_OPENAI_DEPLOYMENT_NAME` as `upstream_model`. Keep one `PROVIDER_ROUTES` assignment and add other routes to the same JSON array if needed.
+Set `AZURE_OPENAI_CHAT_API_KEY` and the `AZURE_OPENAI_CHAT_BASE_URL` ending in `/openai/v1/`. Existing `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` values work as aliases when the canonical fields are empty. The gateway derives the v1 path from the resource endpoint and gives the canonical fields precedence. Put the Azure deployment name in `upstream_model`. Use a single `PROVIDER_ROUTES` array to configure both Azure and Gemini.
 
 ```dotenv
-AZURE_OPENAI_CHAT_API_KEY=${AZURE_OPENAI_API_KEY}
+AZURE_OPENAI_CHAT_API_KEY=
 AZURE_OPENAI_CHAT_BASE_URL=https://YOUR-RESOURCE.openai.azure.com/openai/v1/
-PROVIDER_ROUTES='[{"provider":"azure_openai","alias":"primary","upstream_model":"REPLACE_WITH_AZURE_DEPLOYMENT_NAME","priority":10,"price_currency":"USD","input_per_million":"0","output_per_million":"0"}]'
+PROVIDER_ROUTES='[{"provider":"azure_openai","alias":"primary","upstream_model":"REPLACE_WITH_AZURE_DEPLOYMENT_NAME","priority":10,"token_limit_parameter":"max_completion_tokens"}]'
 ```
 
-The v1 endpoint handles API versioning. The embedding deployment is reserved for the later semantic-cache phase. The zero prices above are placeholders for route metadata. [Azure OpenAI v1 endpoint documentation](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
+The v1 endpoint handles API versioning. Configure real per-million input and output prices in USD or INR for cheapest ranking. Routes with missing prices or two zero placeholders remain eligible after priced candidates. [Azure OpenAI v1 endpoint documentation](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)
 
 #### Direct OpenAI and Gemini
 
-For OpenAI and Gemini, set `OPENAI_CHAT_API_KEY` and `GEMINI_CHAT_API_KEY`. Set `PROVIDER_ROUTES` to a single-line JSON array. Replace the model names and example prices with your actual account values. Pricing and exchange rates are metadata in Phase 0.
+For OpenAI and Gemini, set `OPENAI_CHAT_API_KEY` and `GEMINI_CHAT_API_KEY`. Set `PROVIDER_ROUTES` to a single-line JSON array. Replace the model names and example prices with your actual account values.
 
 ```dotenv
 PROVIDER_ROUTES='[{"provider":"openai","alias":"primary","upstream_model":"REPLACE_WITH_OPENAI_MODEL","priority":10,"price_currency":"USD","input_per_million":"0.10","output_per_million":"0.40","token_limit_parameter":"max_completion_tokens","response_formats":["text","json_object","json_schema"]},{"provider":"gemini","alias":"gemini","upstream_model":"REPLACE_WITH_GEMINI_MODEL","priority":20,"price_currency":"USD","input_per_million":"0.10","output_per_million":"0.40","token_limit_parameter":"max_tokens","response_formats":["text","json_schema"]}]'
 ```
 
 Use model capability flags where deployment support differs. [Gemini OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)
+
+For `fastest`, the gateway uses shared latency observations, with optional `baseline_latency_ms` and `baseline_first_token_ms` for cold starts. `best_quality` ranks optional `quality_score` values from 0 to 100. These scores are operator assumptions. Use `interchangeable_token_limits: false` for deployments whose native limit counts reasoning tokens differently. Change a team's policy through the control plane and send `model: "auto"` to use it.
 
 Keep `PROVIDER_ROUTES=[]` for infrastructure-only bring-up. Health endpoints and admin and evaluator provisioning work without generation credentials. A route requires its provider's credential at startup when enabled. With an empty route list chat returns HTTP 503 after authentication.
 
@@ -87,7 +89,7 @@ team=$(curl -fsS -X POST http://127.0.0.1:8001/admin/teams -H "Authorization: Be
 export TOMATO_TEAM_API_KEY=$(curl -fsS -X POST "http://127.0.0.1:8001/admin/teams/$team/keys" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"name":"Smoke key"}' | uv run --locked python -c 'import json,sys; print(json.load(sys.stdin)["api_key"])')
 ```
 
-The control plane stores the team and the key digest in PostgreSQL. The shell variable holds the full key for reuse in that PowerShell session. Run the Azure smoke checks in the same terminal. Each command makes one billable gateway request with a synthetic prompt and a 64-token output limit.
+The control plane stores the team and key digest in PostgreSQL. The shell variable holds the full key for reuse in that session. Run the Azure smoke checks in the same terminal. Each command sends one logical request with a synthetic prompt and a 64-token output limit. A failure can produce additional upstream attempts within the configured limits.
 
 ```sh
 uv run --locked python -m scripts.smoke --model primary --token-parameter max_completion_tokens
@@ -98,9 +100,18 @@ For the Gemini example route, use `--model gemini` and the default token-limit p
 
 For isolated evaluator testing, set `ENABLE_EVAL_HOOKS=true` in `.env` and recreate the gateway with `docker compose up -d --wait gateway`. `POST /api/eval/team` accepts no body and returns exactly `{"api_key":"..."}`. Use `--create-team` with the smoke script to create and use an evaluator key in one command. Every invocation with that flag creates a team.
 
+With evaluator hooks enabled and both providers configured, test request-local Azure failure in PowerShell. The requested `primary` alias should be your Azure route. The successful response's `X-Tomato-Provider` header should be `gemini`.
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:TOMATO_TEAM_API_KEY"; "X-Tomato-Chaos" = "fail-provider=azure_openai" }
+$body = @{ model = "primary"; messages = @(@{ role = "user"; content = "Reply with OK." }); max_completion_tokens = 64 } | ConvertTo-Json -Depth 4
+$response = Invoke-WebRequest -Method Post -Uri http://127.0.0.1:8000/v1/chat/completions -Headers $headers -ContentType "application/json" -Body $body
+$response.Headers["X-Tomato-Provider"]
+```
+
 ### Verify
 
-The latest local run passed **56 deterministic tests**. Live Azure OpenAI checks verified non-streaming completions and SSE through the gateway, including `finish_reason: stop` and the final `[DONE]` event. Direct OpenAI and Gemini still need live checks.
+See the [Phase 1 report](docs/reports/PHASE_1_REPORT.md#verification) for deterministic, Redis and live provider results.
 
 ```sh
 uv run --locked ruff check .
@@ -129,7 +140,7 @@ uv run --locked python -m pytest -ra -m 'not live'
 
 Replace `REPLACE_WITH_LOCAL_PASSWORD` with your local `POSTGRES_PASSWORD`. When changing that password for an existing volume, use a URL-safe value and update the PostgreSQL role through the password prompt with `docker compose exec db psql -U tomato -d tomato -c '\password tomato'`. Update `.env` and any host or test database URLs, then restart the app services with the updated settings. The database tests skip when no dedicated URL is set. CI supplies PostgreSQL with pgvector and Redis and skips paid calls.
 
-To opt in to paid live verification, configure actual provider credentials and start the gateway with the same routes as your local `.env`. Supply `TOMATO_TEAM_API_KEY` or enable local evaluator hooks. The tests submit a small non-streaming request and, when supported, a small streaming request to one configured alias per provider. Disabled providers are reported as skipped.
+For paid live verification, configure Azure and Gemini and enable evaluator hooks on an isolated loopback gateway. Set `MAX_PROVIDER_ATTEMPTS=1` and `MAX_TOTAL_ATTEMPTS=1` before starting that gateway to keep one billable attempt per logical request. The suite checks text, SSE usage, tool calls, continuation, streamed tool arguments, automatic routing, and both directions of chaos fallback. It uses synthetic prompts and a 128-token output limit. Set `TOMATO_TEAM_API_KEY` to reuse a key or let the suite provision evaluator teams.
 
 ```powershell
 $env:TOMATO_RUN_LIVE = "1"

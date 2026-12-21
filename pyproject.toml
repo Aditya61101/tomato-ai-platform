@@ -30,6 +30,7 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
     "database: requires a dedicated empty PostgreSQL database with pgvector available",
+    "redis: requires a real shared Redis instance",
     "live: explicitly enabled paid provider smoke tests",
 ]
 

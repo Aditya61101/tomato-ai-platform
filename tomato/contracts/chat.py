@@ -25,6 +25,7 @@ class ToolCall(Input):
     function: FunctionCall
     # Gemini's OpenAI-compatible API can return opaque function-call metadata for replay.
     extra_content: dict[str, JsonValue] | None = None
+    index: Annotated[int, Field(ge=0)] | None = None
 
 
 class Message(Input):
@@ -34,10 +35,13 @@ class Message(Input):
     tool_calls: Annotated[list[ToolCall], Field(min_length=1)] | None = None
     tool_call_id: str | None = None
     refusal: str | None = None
+    annotations: list[dict[str, JsonValue]] | None = None
 
     @model_validator(mode="after")
     def validate_role_fields(self) -> Self:
-        if self.role != "assistant" and (self.tool_calls is not None or self.refusal is not None):
+        if self.role != "assistant" and (
+            self.tool_calls is not None or self.refusal is not None or self.annotations is not None
+        ):
             raise ValueError("Only assistant messages support tool calls or refusal.")
         if self.content is None and self.tool_calls is None and self.refusal is None:
             raise ValueError("Message content is required.")
@@ -135,6 +139,7 @@ class ChoiceMessage(Output):
     role: Literal["assistant"]
     content: str | None = None
     tool_calls: list[dict[str, JsonValue]] | None = None
+    refusal: str | None = None
 
 
 class Choice(Output):
@@ -147,6 +152,7 @@ class Delta(Output):
     role: Literal["assistant"] | None = None
     content: str | None = None
     tool_calls: list[dict[str, JsonValue]] | None = None
+    refusal: str | None = None
 
 
 class ChunkChoice(Output):

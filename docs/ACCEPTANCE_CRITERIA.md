@@ -19,7 +19,13 @@ Live provider calls require configured generation credentials and explicit opt-i
 
 The backend image built with Python 3.13.15. The dedicated Compose stack started PostgreSQL and Redis, applied the migration explicitly, and both FastAPI services passed liveness and readiness. Over loopback, evaluator provisioning issued a key, the gateway accepted it, and the control plane read the same team from PostgreSQL. The dedicated PostgreSQL test schema passed the Alembic round trip and drift check.
 
-The deterministic suite passed 53 tests. The three paid smoke cases for Azure OpenAI, OpenAI and Gemini were skipped because no live credentials were available. Ruff lint and format checks and Compose configuration validation passed.
+The initial Phase 0 run passed 53 tests. The final Phase 0 run passed 56 tests after adding Azure SSE annotation coverage. Separate Azure OpenAI text and SSE smoke checks passed. The default suite skipped paid checks. [Phase 0 evidence](reports/PHASE_0_REPORT.md)
+
+## Phase 1 verification
+
+- The public gateway tests cover all three policies, immediate team policy updates, known and unknown aliases, compatibility filtering, and token-limit translation.
+- Real Redis tests cover concurrent recovery admission, generation fencing, lease expiry, failed and successful probes, and shared breaker state across gateway instances.
+- Provider mocks verify transient fallback, retry timing and budgets, output commitment and truncation, usage handling, cancellation, tool replay, and isolated chaos. Live Azure OpenAI and Gemini checks exercised text, streaming, function calls and replay, plus both directions of chaos fallback. [Phase 1 evidence and limitations](reports/PHASE_1_REPORT.md#verification)
 
 ## Later milestones
 

@@ -3,8 +3,10 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated
 from uuid import uuid4
 
+from anyio import create_task_group
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
+from redis.asyncio import Redis
 from starlette.responses import JSONResponse
 
 from tomato.contracts.chat import ChatRequest, Completion
@@ -18,64 +20,25 @@ from tomato.contracts.teams import (
 from tomato.db.keys import authenticate, create_team, issue_key
 from tomato.gateway.pii import redact_messages
 from tomato.gateway.providers.base import Provider
-from tomato.gateway.providers.config import GatewaySettings, ProviderName, RouteConfig
+from tomato.gateway.providers.config import GatewaySettings, ProviderName
 from tomato.gateway.providers.transport import CompatibleProvider
+from tomato.gateway.resilience.state import RedisHealth
+from tomato.gateway.routing.candidates import validate_history
+from tomato.gateway.routing.engine import RequestContext, Router
 from tomato.gateway.streaming import ChatStream
 from tomato.runtime import ApiError, SingleBearer, install_common_routes, open_resources, sessions
 
 team_bearer = SingleBearer(scheme_name="TeamBearer", auto_error=False)
 
 
-def check_capabilities(request: ChatRequest, route: RouteConfig) -> None:
-    uses_tools = request.tools or any(
-        message.tool_calls or message.role == "tool" for message in request.messages
-    )
-    checks = (
-        (request.stream and not route.supports_streaming, "stream"),
-        (uses_tools and not route.supports_tools, "tools"),
-        (
-            request.stream_options is not None
-            and request.stream_options.include_usage
-            and not route.supports_stream_usage,
-            "stream_options.include_usage",
-        ),
-        (request.temperature is not None and not route.supports_temperature, "temperature"),
-        (
-            request.response_format is not None
-            and request.response_format.type not in route.response_formats,
-            "response_format",
-        ),
-        (
-            route.token_limit_parameter == "max_tokens"
-            and request.max_completion_tokens is not None,
-            "max_completion_tokens",
-        ),
-        (
-            route.token_limit_parameter == "max_completion_tokens"
-            and request.max_tokens is not None,
-            "max_tokens",
-        ),
-    )
-    for unsupported, parameter in checks:
-        if unsupported:
-            raise ApiError(
-                400, "unsupported_parameter", f"This model does not support {parameter}."
-            )
-
-
 def create_app(
     settings: GatewaySettings | None = None,
     *,
     provider_factory: Callable[[ProviderName, GatewaySettings], Provider] = CompatibleProvider,
+    health_factory: Callable[[Redis, GatewaySettings], RedisHealth] = RedisHealth,
 ) -> FastAPI:
     settings = settings or GatewaySettings()
-    routes = {route.alias: route for route in settings.provider_routes}
-    enabled = sorted(
-        (route for route in routes.values() if route.enabled),
-        key=lambda route: (route.priority, route.alias),
-    )
-    default = enabled[0] if enabled else None
-    provider_names = sorted({route.provider for route in enabled})
+    provider_names = sorted({route.provider for route in settings.provider_routes if route.enabled})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -86,7 +49,9 @@ def create_app(
                 client = provider_factory(name, settings)
                 stack.push_async_callback(client.aclose)
                 providers[name] = client
-            app.state.providers = providers
+            app.state.router = Router(
+                settings, providers, health_factory(app.state.resources.redis, settings)
+            )
             yield
 
     app = FastAPI(title="Tomato Gateway", lifespan=lifespan)
@@ -108,23 +73,53 @@ def create_app(
         if principal is None:
             raise ApiError(401, "invalid_api_key", "A valid team API key is required.")
 
-        route = routes.get(body.model, default)
-        if route is None or not route.enabled:
-            raise ApiError(
-                503,
-                "provider_unavailable",
-                "No provider is available for this model.",
-                "server_error",
-            )
-        check_capabilities(body, route)
+        chaos = None
+        if settings.enable_eval_hooks and (headers := request.headers.getlist("X-Tomato-Chaos")):
+            if len(headers) == 1:
+                chaos = next(
+                    (name for name in provider_names if headers[0] == f"fail-provider={name}"), None
+                )
+            if chaos is None:
+                raise ApiError(
+                    400,
+                    "invalid_chaos_header",
+                    "Use X-Tomato-Chaos: fail-provider=<enabled provider name>.",
+                )
+        affinity = validate_history(body, principal.team_id, settings.api_key_pepper)
         safe = redact_messages(body)
-        provider: Provider = request.app.state.providers[route.provider]
+        router: Router = request.app.state.router
+        execution = router.execution(
+            RequestContext(principal, request.state.request_id, body.model, body.stream, chaos),
+            safe,
+            affinity,
+        )
         if body.stream:
-            return ChatStream(provider.stream(safe, route))
-        completion = await provider.complete(safe, route)
+            return ChatStream(execution.stream(), execution.selection_headers)
+        completion = None
+        error = None
+        async with create_task_group() as group:
+
+            async def watch_disconnect() -> None:
+                while (await request.receive())["type"] != "http.disconnect":
+                    pass
+                group.cancel_scope.cancel()
+
+            group.start_soon(watch_disconnect)
+            try:
+                completion = await execution.complete()
+            except ApiError as exc:
+                error = exc
+            finally:
+                group.cancel_scope.cancel()
+        if error is not None:
+            raise error
+        if completion is None:
+            return Response(status_code=499)
         result = completion.model_dump(mode="json", exclude_unset=True)
         result.setdefault("usage", None)
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            result, headers={"Cache-Control": "no-store", **execution.selection_headers()}
+        )
 
     if settings.enable_eval_hooks:
 

@@ -9,7 +9,7 @@ Alembic revision `0001_foundation` enables the `vector` extension and creates `t
 
 The key includes an independent random display prefix and a 256-bit URL-safe secret. The server stores only the prefix and digest computed with a deployment-specific pepper. Keep the pepper stable across gateway and control-plane replicas. Changing it invalidates existing keys. Auth uses the unique digest index and the database clock to enforce expiry and team status. Administrative key operations are scoped by team ID.
 
-Each configured route specifies a provider, alias, upstream model or deployment, enabled flag, capabilities, priority and exact-decimal input/output prices per million tokens in USD or INR. `USD_TO_INR` records the deployment's stated conversion assumption. Phase 0 makes no charges from these fields.
+Each configured route specifies a provider, alias, upstream model or deployment, capabilities, priority, optional exact-decimal prices per million tokens, cold-start latency baselines and an initial quality score. `USD_TO_INR` controls conversion for comparative estimates. Phase 1 leaves the PostgreSQL schema unchanged. Redis persists expiring breaker generations and latency averages under deployment-scoped keys. [Redis state design](adr/0003-distributed-circuit-breaker.md)
 
 ## Planned persistence
 

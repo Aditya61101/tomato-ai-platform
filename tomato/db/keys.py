@@ -8,7 +8,7 @@ from pydantic import SecretStr
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tomato.contracts.teams import KeyCreate, TeamCreate
+from tomato.contracts.teams import KeyCreate, Policy, TeamCreate
 from tomato.db.models import ApiKey, Team
 
 KEY_PATTERN = re.compile(r"tmt_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}")
@@ -18,6 +18,7 @@ KEY_PATTERN = re.compile(r"tmt_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}")
 class Principal:
     team_id: UUID
     key_id: UUID
+    policy: Policy = "cheapest"
 
 
 def key_digest(plaintext: str, pepper: SecretStr) -> str:
@@ -48,7 +49,7 @@ async def authenticate(
     if token is None or KEY_PATTERN.fullmatch(token) is None:
         return None
     statement = (
-        select(ApiKey.team_id, ApiKey.id)
+        select(ApiKey.team_id, ApiKey.id, Team.default_routing_policy)
         .join(Team, Team.id == ApiKey.team_id)
         .where(
             ApiKey.digest == key_digest(token, pepper),

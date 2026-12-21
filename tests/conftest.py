@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk
 from tomato.gateway.providers.config import GatewaySettings, ProviderName, RouteConfig
+from tomato.gateway.resilience.state import Permit, RedisHealth
 
 SERVICE_CONFIG = {
     "database_url": "postgresql+asyncpg://tomato:test@127.0.0.1:55432/tomato_test",
@@ -20,15 +21,17 @@ ROUTES = [
         "alias": "primary",
         "upstream_model": "test-openai-model",
         "priority": 10,
+        "quality_score": 20,
         "price_currency": "USD",
         "input_per_million": "0.12",
-        "output_per_million": "0.45",
+        "output_per_million": "0.40",
     },
     {
         "provider": "gemini",
         "alias": "secondary",
         "upstream_model": "test-gemini-model",
         "priority": 20,
+        "quality_score": 80,
         "price_currency": "INR",
         "input_per_million": "20.00",
         "output_per_million": "35.00",
@@ -54,7 +57,36 @@ PROVIDER_CONFIG = {
 
 @pytest.fixture
 def settings() -> GatewaySettings:
-    return GatewaySettings(_env_file=None, **SERVICE_CONFIG, **PROVIDER_CONFIG)
+    return GatewaySettings(
+        _env_file=None,
+        retry_initial_seconds=0,
+        retry_max_seconds=0,
+        **SERVICE_CONFIG,
+        **PROVIDER_CONFIG,
+    )
+
+
+class FakeHealth(RedisHealth):
+    def __init__(self, *_args):
+        self.open_scopes = set()
+        self.observations = {}
+        self.outcomes = []
+
+    async def acquire(self, scope):
+        return None if scope in self.open_scopes else Permit("test", False)
+
+    async def finish(self, scope, permit, outcome):
+        self.outcomes.append((scope, outcome))
+
+    async def latencies(self, scopes, metric):
+        return {
+            scope: self.observations[scope, metric]
+            for scope in scopes
+            if (scope, metric) in self.observations
+        }
+
+    async def observe(self, scope, metric, milliseconds):
+        self.observations[scope, metric] = milliseconds
 
 
 class FakeProvider:

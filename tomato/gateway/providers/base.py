@@ -3,11 +3,7 @@ from typing import Protocol
 
 from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk
 from tomato.gateway.providers.config import ProviderName, RouteConfig
-from tomato.runtime import ApiError
-
-
-class ProviderError(ApiError):
-    pass
+from tomato.gateway.resilience.errors import ProviderError as ProviderError
 
 
 class Provider(Protocol):

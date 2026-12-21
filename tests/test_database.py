@@ -222,6 +222,28 @@ async def test_control_plane_scope_and_one_time_keys(services):
         assert (await chat.post("/v1/chat/completions", json=request)).status_code == 401
 
 
+async def test_team_policy_update_routes_next_request(services):
+    gateway, control = services
+    async with app_client(control) as admin, app_client(gateway) as client:
+        team = await admin.post("/admin/teams", headers=ADMIN_AUTH, json={"name": "routing-policy"})
+        assert team.status_code == 201
+        team_url = f"/admin/teams/{team.json()['id']}"
+        issued = await admin.post(
+            f"{team_url}/keys", headers=ADMIN_AUTH, json={"name": "routing-key"}
+        )
+        assert issued.status_code == 201
+        headers = {"Authorization": f"Bearer {issued.json()['api_key']}"}
+        body = PROMPT | {"model": "auto"}
+        before = await client.post("/v1/chat/completions", headers=headers, json=body)
+        assert before.json()["model"] == "test-openai-model"
+        updated = await admin.patch(
+            team_url, headers=ADMIN_AUTH, json={"default_routing_policy": "best_quality"}
+        )
+        assert updated.status_code == 200
+        after = await client.post("/v1/chat/completions", headers=headers, json=body)
+        assert after.json()["model"] == "test-gemini-model"
+
+
 async def test_gateway_lifespan_closes_resources(services, monkeypatch):
     gateway, _ = services
     closed = []

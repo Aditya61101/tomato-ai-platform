@@ -5,7 +5,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.conftest import ROUTES, app_client
+from tests.conftest import ROUTES, FakeHealth, app_client
 from tests.test_gateway import PROMPT
 from tomato.contracts.chat import ChatRequest, CompletionChunk
 from tomato.db.keys import Principal
@@ -128,6 +128,10 @@ async def test_provider_errors_are_safe(settings, status, expected, code, caplog
             await provider.complete(ChatRequest.model_validate(PROMPT | {"model": "auto"}), route)
         assert exc.value.status == expected
         assert exc.value.body["error"]["code"] == code
+        if status is None:
+            assert exc.value.category == "read_timeout"
+        elif status != 200:
+            assert exc.value.upstream_status == status
         assert calls == 1
         for secret in (
             "upstream-secret",
@@ -175,7 +179,9 @@ async def test_real_transport_sse_through_gateway(settings, monkeypatch, outcome
         return CompatibleProvider(name, config, httpx.MockTransport(handle))
 
     monkeypatch.setattr(gateway_app, "authenticate", authenticate)
-    async with app_client(gateway_app.create_app(settings, provider_factory=factory)) as client:
+    async with app_client(
+        gateway_app.create_app(settings, provider_factory=factory, health_factory=FakeHealth)
+    ) as client:
         response = await client.post(
             "/v1/chat/completions",
             json=PROMPT
@@ -242,7 +248,9 @@ async def test_azure_sse_preserves_filter_annotations(
         return CompatibleProvider(name, settings, httpx.MockTransport(handle))
 
     monkeypatch.setattr(gateway_app, "authenticate", authenticate)
-    async with app_client(gateway_app.create_app(config, provider_factory=factory)) as client:
+    async with app_client(
+        gateway_app.create_app(config, provider_factory=factory, health_factory=FakeHealth)
+    ) as client:
         response = await client.post(
             "/v1/chat/completions", json=PROMPT | {"model": "azure", "stream": True}
         )

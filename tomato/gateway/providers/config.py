@@ -1,7 +1,7 @@
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, HttpUrl, SecretStr, StringConstraints, model_validator
+from pydantic import AliasChoices, Field, HttpUrl, SecretStr, StringConstraints, model_validator
 
 from tomato.config import ServiceSettings
 from tomato.contracts.chat import ModelName
@@ -9,6 +9,7 @@ from tomato.contracts.teams import Input
 
 ProviderName = Literal["azure_openai", "openai", "gemini"]
 Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=8)]
+TokenParameter = Literal["max_tokens", "max_completion_tokens"]
 
 
 class RouteConfig(Input):
@@ -19,13 +20,21 @@ class RouteConfig(Input):
     priority: Annotated[int, Field(strict=True, ge=0)] = 100
     supports_streaming: bool = True
     supports_tools: bool = True
+    supports_tool_results: bool = True
+    supports_required_tool_choice: bool = True
+    supports_named_tool_choice: bool = True
     supports_stream_usage: bool = True
     supports_temperature: bool = True
     response_formats: frozenset[Literal["text", "json_object", "json_schema"]] = frozenset({"text"})
-    token_limit_parameter: Literal["max_tokens", "max_completion_tokens"] | None = None
-    price_currency: Literal["USD", "INR"]
-    input_per_million: Money
-    output_per_million: Money
+    token_limit_parameter: TokenParameter | None = None
+    interchangeable_token_limits: bool = True
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    price_currency: Literal["USD", "INR"] = "USD"
+    input_per_million: Money | None = None
+    output_per_million: Money | None = None
+    baseline_latency_ms: float | None = Field(default=None, gt=0, le=600_000)
+    baseline_first_token_ms: float | None = Field(default=None, gt=0, le=600_000)
+    quality_score: float | None = Field(default=None, ge=0, le=100)
 
     @model_validator(mode="after")
     def validate_route(self) -> Self:
@@ -43,11 +52,27 @@ class GatewaySettings(ServiceSettings):
     provider_connect_timeout_seconds: float = Field(default=5, gt=0, le=60)
     provider_read_timeout_seconds: float = Field(default=20, gt=0, le=120)
     provider_deadline_seconds: float = Field(default=60, gt=0, le=600)
+    gateway_deadline_seconds: float = Field(default=75, gt=0, le=600)
+    max_provider_attempts: int = Field(default=2, ge=1, le=10)
+    max_total_attempts: int = Field(default=4, ge=1, le=20)
+    retry_initial_seconds: float = Field(default=0.2, ge=0, le=30)
+    retry_max_seconds: float = Field(default=2, ge=0, le=60)
+    breaker_failure_threshold: int = Field(default=3, ge=1, le=100)
+    breaker_cooldown_seconds: float = Field(default=30, gt=0, le=3600)
+    breaker_probe_lease_seconds: float = Field(default=65, gt=0, le=600)
+    stream_precommit_seconds: float = Field(default=15, gt=0, le=120)
+    stream_precommit_events: int = Field(default=64, ge=1, le=1024)
+    stream_precommit_bytes: int = Field(default=262144, ge=1024, le=4_194_304)
+    unrequested_output_estimate: int = Field(default=512, ge=1, le=100_000)
 
     openai_chat_api_key: SecretStr | None = None
     openai_chat_base_url: HttpUrl = HttpUrl("https://api.openai.com/v1/")
-    azure_openai_chat_api_key: SecretStr | None = None
+    azure_openai_chat_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("azure_openai_chat_api_key", "azure_openai_api_key"),
+    )
     azure_openai_chat_base_url: HttpUrl | None = None
+    azure_openai_endpoint: HttpUrl | None = None
     gemini_chat_api_key: SecretStr | None = None
     gemini_chat_base_url: HttpUrl = HttpUrl(
         "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -55,6 +80,22 @@ class GatewaySettings(ServiceSettings):
 
     @model_validator(mode="after")
     def validate_routes(self) -> Self:
+        if self.retry_initial_seconds > self.retry_max_seconds:
+            raise ValueError("The initial retry delay must fit within the backoff limit.")
+        if self.azure_openai_chat_base_url is None and self.azure_openai_endpoint is not None:
+            endpoint = self.azure_openai_endpoint
+            if (
+                endpoint.scheme != "https"
+                or endpoint.username
+                or endpoint.password
+                or endpoint.query
+                or endpoint.fragment
+                or (endpoint.path or "").rstrip("/") not in ("", "/openai/v1")
+            ):
+                raise ValueError("Configure a clean HTTPS Azure resource endpoint.")
+            self.azure_openai_chat_base_url = HttpUrl(
+                str(endpoint).rstrip("/").removesuffix("/openai/v1") + "/openai/v1/"
+            )
         aliases = [route.alias for route in self.provider_routes]
         if len(aliases) != len(set(aliases)):
             raise ValueError("Gateway model aliases must be unique.")
