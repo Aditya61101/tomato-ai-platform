@@ -20,6 +20,7 @@ class Principal:
     key_id: UUID
     policy: Policy = "cheapest"
     rpm: int = 60
+    blocked_topics: tuple[str, ...] = ()
 
 
 def key_digest(plaintext: str, pepper: SecretStr) -> str:
@@ -50,7 +51,9 @@ async def authenticate(
     if token is None or KEY_PATTERN.fullmatch(token) is None:
         return None
     statement = (
-        select(ApiKey.team_id, ApiKey.id, Team.default_routing_policy, ApiKey.rpm)
+        select(
+            ApiKey.team_id, ApiKey.id, Team.default_routing_policy, ApiKey.rpm, Team.blocked_topics
+        )
         .join(Team, Team.id == ApiKey.team_id)
         .where(
             ApiKey.digest == key_digest(token, pepper),
@@ -60,4 +63,7 @@ async def authenticate(
         )
     )
     row = (await session.execute(statement)).one_or_none()
-    return Principal(*row) if row is not None else None
+    if row is None:
+        return None
+    team, key, policy, rpm, topics = row
+    return Principal(team, key, policy, rpm, tuple(topics))

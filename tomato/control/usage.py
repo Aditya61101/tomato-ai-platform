@@ -64,6 +64,7 @@ def reservation_payload(row: UsageReservation, entry: UsageLedger | None) -> dic
         "request_id": row.request_id,
         "attempt": row.attempt,
         "provider": row.provider,
+        "operation_kind": row.operation_kind,
         "route": row.route,
         "key_id": row.key_id,
         "window_start": row.window_start,
@@ -251,6 +252,27 @@ def register_usage_routes(app, require_admin) -> None:
             .label("errors"),
             func.count().filter(Trace.fallback).label("fallbacks"),
             func.count().filter(Trace.cache_hit).label("hits"),
+            func.count()
+            .filter(Trace.details["cache_status"].astext == "exact")
+            .label("cache_exact_hits"),
+            func.count()
+            .filter(Trace.details["cache_status"].astext == "semantic")
+            .label("cache_semantic_hits"),
+            func.count()
+            .filter(Trace.details["cache_status"].astext == "miss")
+            .label("cache_misses"),
+            func.count()
+            .filter(Trace.details["cache_status"].astext == "bypass")
+            .label("cache_bypasses"),
+            func.count()
+            .filter(Trace.error_code.in_(("blocked_topic", "sensitive_structure")))
+            .label("guardrail_rejections"),
+            func.count()
+            .filter(Trace.details["repair"].astext.in_(("attempted", "success", "failed")))
+            .label("schema_repairs"),
+            func.count()
+            .filter(Trace.details["repair"].astext == "success")
+            .label("schema_repair_successes"),
             func.percentile_cont(0.5).within_group(Trace.latency_ms).label("p50_ms"),
             func.percentile_cont(0.95).within_group(Trace.latency_ms).label("p95_ms"),
         ).where(*observed)
@@ -258,6 +280,12 @@ def register_usage_routes(app, require_admin) -> None:
             select(
                 func.count().label("accounting_attempts"),
                 func.sum(UsageLedger.charge_inr).label("confirmed_inr"),
+                func.sum(UsageLedger.charge_inr)
+                .filter(UsageReservation.operation_kind == "embedding")
+                .label("embedding_inr"),
+                func.sum(UsageLedger.charge_inr)
+                .filter(UsageReservation.operation_kind == "generation")
+                .label("generation_inr"),
                 func.count()
                 .filter(UsageLedger.state == "confirmed", UsageLedger.charge_inr.is_(None))
                 .label("unpriced_confirmed_attempts"),
@@ -306,6 +334,8 @@ def register_usage_routes(app, require_admin) -> None:
             )
             teams = (await session.execute(breakdown)).mappings().all()
         n = counts["requests"]
+        eligible = counts["hits"] + counts["cache_misses"]
+        repairs = counts["schema_repairs"]
         return {
             "start": start,
             "end": end,
@@ -314,6 +344,10 @@ def register_usage_routes(app, require_admin) -> None:
             "error_rate": counts["errors"] / n if n else None,
             "fallback_rate": counts["fallbacks"] / n if n else None,
             "cache_hit_rate": counts["hits"] / n if n else None,
+            "eligible_cache_hit_rate": counts["hits"] / eligible if eligible else None,
+            "schema_repair_success_rate": counts["schema_repair_successes"] / repairs
+            if repairs
+            else None,
             "providers": [money_row(row) for row in providers],
             "teams": [money_row(row) for row in teams[:limit]],
             "next_offset": offset + limit
@@ -325,4 +359,4 @@ def register_usage_routes(app, require_admin) -> None:
 
 
 def money_row(row) -> dict:
-    return dict(row) | {"confirmed_inr": amount(row["confirmed_inr"])}
+    return {name: amount(value) if name.endswith("_inr") else value for name, value in row.items()}

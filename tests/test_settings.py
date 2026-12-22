@@ -24,11 +24,36 @@ def test_legacy_azure_settings_resolve_canonical_v1(monkeypatch):
     )
 
 
-def test_defaults():
+def test_defaults(monkeypatch):
+    monkeypatch.delenv("CACHE_SIMILARITY_THRESHOLD", raising=False)
     settings = GatewaySettings(_env_file=None, **SERVICE_CONFIG)
     assert settings.enable_eval_hooks is False
     assert settings.provider_routes == []
     assert isinstance(settings.usd_to_inr, Decimal)
+    assert settings.cache_similarity_threshold == 0.80
+    monkeypatch.setenv("CACHE_SIMILARITY_THRESHOLD", "0.95")
+    assert GatewaySettings(_env_file=None, **SERVICE_CONFIG).cache_similarity_threshold == 0.95
+
+
+def test_embedding_timeout_defaults_and_environment_overrides(monkeypatch):
+    for name in (
+        "EMBEDDING_CONNECT_TIMEOUT_SECONDS",
+        "EMBEDDING_READ_TIMEOUT_SECONDS",
+        "EMBEDDING_DEADLINE_SECONDS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    settings = GatewaySettings(_env_file=None, **SERVICE_CONFIG)
+    assert settings.embedding_connect_timeout_seconds == 5
+    assert settings.embedding_read_timeout_seconds == 5
+    assert settings.embedding_deadline_seconds == 8
+
+    monkeypatch.setenv("EMBEDDING_CONNECT_TIMEOUT_SECONDS", "6")
+    monkeypatch.setenv("EMBEDDING_READ_TIMEOUT_SECONDS", "7")
+    monkeypatch.setenv("EMBEDDING_DEADLINE_SECONDS", "4")
+    settings = GatewaySettings(_env_file=None, **SERVICE_CONFIG)
+    assert settings.embedding_connect_timeout_seconds == 6
+    assert settings.embedding_read_timeout_seconds == 7
+    assert settings.embedding_deadline_seconds == 4
 
 
 @pytest.mark.parametrize(
@@ -42,6 +67,12 @@ def test_defaults():
         {"usd_to_inr": "NaN"},
         {"usd_to_inr": "0"},
         {"provider_read_timeout_seconds": 0},
+        {"embedding_connect_timeout_seconds": 0},
+        {"embedding_connect_timeout_seconds": 31},
+        {"embedding_read_timeout_seconds": 0},
+        {"embedding_read_timeout_seconds": 61},
+        {"embedding_deadline_seconds": 0},
+        {"embedding_deadline_seconds": 91},
         {"provider_routes": [ROUTES[0], ROUTES[0]]},
         {"provider_routes": [ROUTES[0] | {"alias": "auto"}]},
         {"provider_routes": [ROUTES[0] | {"provider": "fake"}]},

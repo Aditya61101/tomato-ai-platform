@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 from anyio import CancelScope, create_task_group
 from starlette.responses import Response
@@ -17,11 +17,13 @@ class ChatStream(Response):
         self,
         chunks: AsyncGenerator[CompletionChunk],
         selection_headers: Callable[[], dict[str, str]] | None = None,
+        after_done: Callable[[], Awaitable[None]] | None = None,
     ):
         super().__init__(headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"})
         del self.headers["content-length"]
         self.chunks = chunks
         self.selection_headers = selection_headers
+        self.after_done = after_done
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         state = scope.setdefault("state", {})
@@ -82,6 +84,8 @@ class ChatStream(Response):
         else:
             end = b"data: [DONE]\n\n"
         await send({"type": "http.response.body", "body": end, "more_body": False})
+        if end == b"data: [DONE]\n\n" and self.after_done is not None:
+            await self.after_done()
 
     @staticmethod
     async def send_chunk(send: Send, chunk: CompletionChunk) -> None:

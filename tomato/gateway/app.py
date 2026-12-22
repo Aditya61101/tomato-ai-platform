@@ -7,6 +7,7 @@ from anyio import create_task_group
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from redis.asyncio import Redis
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse
 
 from tomato.accounting.service import Accounting
@@ -19,15 +20,20 @@ from tomato.contracts.teams import (
     TeamCreate,
 )
 from tomato.db.keys import Principal, authenticate, create_team, issue_key
-from tomato.gateway.pii import redact_messages
+from tomato.gateway.cache import CacheRepository
+from tomato.gateway.flow import RequestFlow
+from tomato.gateway.pii import protect
 from tomato.gateway.providers.base import Provider
 from tomato.gateway.providers.config import GatewaySettings, ProviderName
+from tomato.gateway.providers.embedding import AzureEmbedding
 from tomato.gateway.providers.transport import CompatibleProvider
 from tomato.gateway.resilience.rate_limit import RateLimiter
 from tomato.gateway.resilience.state import RedisHealth
 from tomato.gateway.routing.candidates import validate_history
 from tomato.gateway.routing.engine import RequestContext, Router
 from tomato.gateway.streaming import ChatStream
+from tomato.gateway.structured import Structured
+from tomato.observability.events import RequestDetails
 from tomato.observability.publisher import TraceMiddleware, TracePublisher
 from tomato.runtime import (
     ApiError,
@@ -56,6 +62,7 @@ def create_app(
         [Resources, GatewaySettings], tuple[RateLimiter, Accounting]
     ] = admission,
     publisher_factory: Callable[[Redis, GatewaySettings], TracePublisher] = TracePublisher,
+    embedding_factory: Callable[[GatewaySettings], AzureEmbedding] = AzureEmbedding,
 ) -> FastAPI:
     settings = settings or GatewaySettings()
     provider_names = sorted({route.provider for route in settings.provider_routes if route.enabled})
@@ -73,6 +80,11 @@ def create_app(
             app.state.router = Router(
                 settings, providers, health_factory(app.state.resources.redis, settings), accounting
             )
+            app.state.cache = app.state.embedding = None
+            if settings.semantic_cache_enabled:
+                app.state.cache = CacheRepository(app.state.resources.sessions, settings)
+                app.state.embedding = embedding_factory(settings)
+                stack.push_async_callback(app.state.embedding.aclose)
             publisher = publisher_factory(app.state.resources.redis, settings)
             publisher.start()
             app.state.trace_publisher = publisher
@@ -106,6 +118,10 @@ def create_app(
         principal: Annotated[Principal, Depends(authenticated)],
     ) -> Response:
         request.state.streaming = body.stream
+        details = request.state.details = RequestDetails()
+        await request.app.state.rate_limiter.admit(
+            principal.key_id, principal.rpm, request.state.request_id
+        )
         chaos = None
         if settings.enable_eval_hooks and (headers := request.headers.getlist("X-Tomato-Chaos")):
             if len(headers) == 1:
@@ -119,19 +135,40 @@ def create_app(
                     "Use X-Tomato-Chaos: fail-provider=<enabled provider name>.",
                 )
         affinity = validate_history(body, principal.team_id, settings.api_key_pepper)
-        safe = redact_messages(body)
-        await request.app.state.rate_limiter.admit(
-            principal.key_id, principal.rpm, request.state.request_id
+        structured = None
+        if body.response_format is not None and body.response_format.type == "json_schema":
+            try:
+                structured = Structured.compile(body.response_format)
+            except ApiError:
+                details.schema_status = "invalid"
+                raise
+        redaction = protect(body, principal.blocked_topics)
+        details.redaction_count = redaction.count
+        details.redactions = redaction.counts
+        safe = redaction.request
+        upstream = (
+            safe.model_copy(update={"stream": False, "stream_options": None})
+            if structured
+            else safe
         )
         router: Router = request.app.state.router
         execution = router.execution(
             RequestContext(principal, request.state.request_id, body.model, body.stream, chaos),
-            safe,
+            upstream,
             affinity,
         )
         request.state.execution = execution
+        flow = RequestFlow(
+            execution,
+            safe,
+            details,
+            structured,
+            request.app.state.cache,
+            request.app.state.embedding,
+            opt_out=request.headers.get("X-Tomato-Cache", "").strip().lower() == "bypass",
+        )
         if body.stream:
-            return ChatStream(execution.stream(), execution.selection_headers)
+            return ChatStream(flow.stream(), flow.selection_headers, flow.after_done)
         completion = None
         error = None
         async with create_task_group() as group:
@@ -143,7 +180,7 @@ def create_app(
 
             group.start_soon(watch_disconnect)
             try:
-                completion = await execution.complete()
+                completion = await flow.complete()
             except ApiError as exc:
                 error = exc
             finally:
@@ -154,8 +191,11 @@ def create_app(
             return Response(status_code=499)
         result = completion.model_dump(mode="json", exclude_unset=True)
         result.setdefault("usage", None)
+        write_cache = BackgroundTask(flow.after_done) if flow.pending_content is not None else None
         return JSONResponse(
-            result, headers={"Cache-Control": "no-store", **execution.selection_headers()}
+            result,
+            headers={"Cache-Control": "no-store", **flow.selection_headers()},
+            background=write_cache,
         )
 
     if settings.enable_eval_hooks:

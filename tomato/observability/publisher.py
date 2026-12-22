@@ -8,7 +8,7 @@ from redis.exceptions import RedisError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tomato.config import InfrastructureSettings
-from tomato.observability.events import AttemptEvent, TraceEvent, utc_now
+from tomato.observability.events import AttemptEvent, RequestDetails, TraceEvent, utc_now
 
 STREAM = "tomato:phase2:traces"
 LOG = logging.getLogger(__name__)
@@ -124,6 +124,7 @@ class TraceMiddleware:
                 publisher = scope["app"].state.trace_publisher
                 execution = state.get("execution")
                 attempts = []
+                details = state.get("details") or RequestDetails()
                 error = state.get("error_code")
                 if status is None:
                     status = 499 if error == "client_cancelled" else 500
@@ -155,6 +156,9 @@ class TraceMiddleware:
                             )
                         )
                     chosen = attempts[-1] if attempts else None
+                    if execution is not None and execution.embedding_attempt is not None:
+                        attempts.insert(0, execution.embedding_attempt)
+                    details.guardrail_rejected = error in {"blocked_topic", "sensitive_structure"}
                     publisher.enqueue(
                         TraceEvent(
                             request_id=state["request_id"],
@@ -170,6 +174,8 @@ class TraceMiddleware:
                             latency_ms=(time.perf_counter() - started) * 1000,
                             first_event_ms=first_event,
                             fallback=any(item.fallback for item in attempts),
+                            cache_hit=details.cache_status in {"exact", "semantic"},
+                            details=details,
                             attempts=attempts,
                         )
                     )

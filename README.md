@@ -1,12 +1,43 @@
 # Tomato AI Platform
 
-Tomato gives product teams one OpenAI-compatible chat endpoint and a separate API for managing teams, keys and policies. Phase 2 enforces per-key RPM and team token and INR budgets, records usage in PostgreSQL and publishes metadata-only traces asynchronously.
+Tomato is an internal multi-provider LLM gateway for 40 product teams. It provides one OpenAI-compatible chat endpoint and a separate control plane for teams, keys, policies and usage. The refund-resolution agent is the mandatory reference application and is planned for Phase 5.
 
-See the [Phase 2 report](docs/reports/PHASE_2_REPORT.md), [Phase 1 report](docs/reports/PHASE_1_REPORT.md), [Phase 0 report](docs/reports/PHASE_0_REPORT.md), [architecture](docs/ARCHITECTURE.md), [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md), and [acceptance criteria](docs/ACCEPTANCE_CRITERIA.md).
+[Architecture](ARCHITECTURE.md) · [API contracts](docs/API_CONTRACTS.md) · [Data model](docs/DATA_MODEL.md) · [ADRs](docs/adr/) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Acceptance criteria](docs/ACCEPTANCE_CRITERIA.md) · [AI usage log](docs/AI_USAGE_LOG.md)
+
+Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phase 1](docs/reports/PHASE_1_REPORT.md), [Phase 2](docs/reports/PHASE_2_REPORT.md) and [Phase 3](docs/reports/PHASE_3_REPORT.md).
+
+## Feature status
+
+| Feature | Implementation and evidence | Remaining work |
+| --- | --- | --- |
+| M1 Gateway and provider interoperability | OpenAI-compatible JSON, SSE and tool replay. Local mocks and [live Azure OpenAI and Gemini checks](docs/reports/PHASE_1_REPORT.md#verification). | Final evaluator and deployed interoperability checks. |
+| M2 Routing, fallback and breaker | Three policies, bounded retry, pre-commit fallback, Redis breaker and chaos hooks. Mock, real Redis and live fallback evidence in Phase 1. | Final evaluator walkthrough. |
+| M3 Budgets and rate limits | RPM, token and INR budgets, durable settlement and reconciliation. Real database/Redis and [operator live accounting evidence](docs/reports/PHASE_2_REPORT.md#verification). | Final evaluator walkthrough. |
+| M4 Semantic cache | Exact-first and pgvector cache with tenant isolation, TTL, threshold, anchor checks and hit-rate metrics. Deterministic tests on real local stores and operator Azure calibration. | Independent review. |
+| M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
+| M6 Prompt registry and evaluations | Planned. | Phase 4 implementation and verification. |
+| M7 Observability | Async request and attempt traces, latencies, errors and ledger-derived spend APIs. Real local stores and loopback SSE tests. | Phase 5 dashboard and deployment verification. |
+| M8 Reference refund agent | Planned. | Phase 5 tool workflow through the gateway. |
+| G1 Admin UI | Planned. | Phase 5 UI and mobile checks. |
+| G2 Load test | Pending. | Run the reproducible 50-stream benchmark and publish measured p95 gateway overhead. |
+| G3 Shadow traffic | Pending. | Later work. |
+
+Optional bonuses for MCP analytics, A/B routing and Hindi PII detection remain pending.
+
+## Evaluator API and demo access
+
+| Contract | Behavior |
+| --- | --- |
+| `POST /v1/chat/completions` | Send `Authorization: Bearer <key>` with a team API key. Unknown requested model names, including `auto`, use the team's routing policy. |
+| `POST /api/eval/team` | The body is optional. Returns exactly `{"api_key":"<generated-key>"}`. |
+| `GET /api/eval/providers` | Returns exactly `{"providers":[...]}` with sorted, enabled generation provider IDs. |
+| `X-Tomato-Chaos: fail-provider=<name>` | Excludes that provider for one request when evaluator hooks are enabled. |
+
+`ENABLE_EVAL_HOOKS=true` enables the evaluator endpoints on trusted local or isolated evaluator networks. The [API contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts) define the full requests and responses. Live demo access and evaluator credentials are pending Phase 5. The demo will use deliberately provisioned, restricted access with bounded budgets, RPM limits and minimal privileges. Admin credentials stay server-side.
 
 ## Local setup
 
-Install Docker with the Compose plugin and uv 0.12.5. From the repository root, run these commands in either PowerShell or Bash.
+Install Docker with the Compose v2 plugin and uv 0.12.5. The project pins Python 3.13.15. Use PowerShell 7 for the Windows examples. From the repository root, run these commands in either PowerShell or Bash.
 
 ```sh
 uv python install 3.13.15
@@ -47,12 +78,21 @@ For `fastest`, the gateway uses shared latency observations, with optional `base
 
 Keep `PROVIDER_ROUTES=[]` for infrastructure-only bring-up. Health endpoints and admin and evaluator provisioning work without generation credentials. A route requires its provider's credential at startup when enabled. With an empty route list chat returns HTTP 503 after authentication.
 
+#### Azure embeddings and semantic cache
+
+The cache is disabled by default. To enable it, configure the Azure v1 endpoint and API key, set `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME` to your existing deployment's name, and set `SEMANTIC_CACHE_ENABLED=true`. The gateway sends `AZURE_OPENAI_EMBEDDING_DIMENSIONS` explicitly, with a default of 1536, and checks the returned vector length. Configure the actual embedding input price with `EMBEDDING_INPUT_PER_MILLION` and `EMBEDDING_PRICE_CURRENCY`. USD pricing uses `USD_TO_INR`. [Azure embeddings API](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/embeddings)
+
+Azure embedding defaults are 5 seconds for connection setup, 5 seconds for a read, and 8 seconds for the entire operation within the gateway deadline. Set `EMBEDDING_CONNECT_TIMEOUT_SECONDS`, `EMBEDDING_READ_TIMEOUT_SECONDS` and `EMBEDDING_DEADLINE_SECONDS` to override them. If your `.env` explicitly sets the earlier 1/2/3-second values, update or remove those entries and restart the gateway. An embedding failure bypasses the cache and lets normal generation admission proceed.
+
+The default TTL is one hour. The default minimum cosine similarity is 0.80, calibrated for Azure OpenAI text-embedding-3-large at 1536 dimensions. Explicit `CACHE_SIMILARITY_THRESHOLD` settings take precedence. Recalibrate when changing the embedding deployment or dimensions. Supported single-turn definitions, explanations and stable factual questions can reuse answers across known phrase variations. A semantic hit requires matching intent and ordered content anchors. Use `X-Tomato-Cache: bypass` on a chat request to test cold generation. Schema-protected output, tool calls, detected PII and request-scoped chaos bypass caching. See the [Phase 3 report](docs/reports/PHASE_3_REPORT.md) for eligibility, accounting and PowerShell checks.
+
 ### Start the stack
 
 ```sh
 docker compose up -d --wait db redis
-docker compose run --build --rm migrate
-docker compose up -d --wait --build gateway control trace-worker
+docker compose build gateway
+docker compose run --rm migrate
+docker compose up -d --wait --no-build gateway control trace-worker
 curl.exe http://127.0.0.1:8000/readyz
 curl.exe http://127.0.0.1:8001/readyz
 ```
@@ -91,7 +131,7 @@ team=$(curl -fsS -X POST http://127.0.0.1:8001/admin/teams -H "Authorization: Be
 export TOMATO_TEAM_API_KEY=$(curl -fsS -X POST "http://127.0.0.1:8001/admin/teams/$team/keys" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"name":"Smoke key"}' | uv run --locked python -c 'import json,sys; print(json.load(sys.stdin)["api_key"])')
 ```
 
-The control plane stores the team and key digest in PostgreSQL. The shell variable holds the full key for reuse in that session. Run the Azure smoke checks in the same terminal. Each command sends one logical request with a synthetic prompt and a 64-token output limit. A failure can produce additional upstream attempts within the configured limits.
+The control plane stores the team and key digest in PostgreSQL. The shell variable holds the full key for reuse in that session. Run the Azure smoke checks in the same terminal. **These commands can incur charges.** Each sends one logical request with a synthetic prompt and a 64-token output limit. A failure can produce additional upstream attempts within the configured limits.
 
 ```sh
 uv run --locked python -m scripts.smoke --model primary --token-parameter max_completion_tokens
@@ -102,7 +142,7 @@ For the Gemini example route, use `--model gemini` and the default token-limit p
 
 For isolated evaluator testing, set `ENABLE_EVAL_HOOKS=true` in `.env` and recreate the gateway with `docker compose up -d --wait gateway`. `POST /api/eval/team` accepts no body and returns exactly `{"api_key":"..."}`. Use `--create-team` with the smoke script to create and use an evaluator key in one command. Every invocation with that flag creates a team.
 
-With evaluator hooks enabled and both providers configured, test request-local Azure failure in PowerShell. The requested `primary` alias should be your Azure route. The successful response's `X-Tomato-Provider` header should be `gemini`.
+With evaluator hooks enabled and both providers configured, test request-local Azure failure in PowerShell. **The fallback generation can incur a charge.** The requested `primary` alias should be your Azure route. The successful response's `X-Tomato-Provider` header should be `gemini`.
 
 ```powershell
 $headers = @{ Authorization = "Bearer $env:TOMATO_TEAM_API_KEY"; "X-Tomato-Chaos" = "fail-provider=azure_openai" }
@@ -113,54 +153,18 @@ $response.Headers["X-Tomato-Provider"]
 
 ### Verify
 
-See the [Phase 2 report](docs/reports/PHASE_2_REPORT.md#verification) for accounting, real Redis and PostgreSQL, and provider verification results.
+Use the [Phase 3 PowerShell runbook](docs/reports/PHASE_3_REPORT.md#windows-powershell-runbook) for cache, guardrail, structured-output, accounting and trace checks. It includes setup and cleanup for a disposable PostgreSQL test database and separate Redis container. Set both test URLs using that setup to exercise the full integration suite.
 
 ```sh
+uv lock --check
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked python -m pytest -ra
+uv run --locked python -m pytest -ra -m "not live"
 docker compose config --quiet
 ```
 
-For migration and database API tests, create a dedicated test database once. If it already exists, reuse it when empty. The test suite exercises upgrade, downgrade, re-upgrade and metadata drift checks and tears down the test tables afterward.
+To change the password for an existing PostgreSQL volume, choose a URL-safe value and update the role through the password prompt with `docker compose exec db psql -U tomato -d tomato -c '\password tomato'`. Update the ignored `.env` and any test database URL, then restart the affected services.
 
-```sh
-docker compose exec -T db createdb -U tomato tomato_test
-```
-
-```powershell
-$env:TOMATO_TEST_DATABASE_URL = "postgresql+asyncpg://tomato:REPLACE_WITH_LOCAL_PASSWORD@127.0.0.1:55432/tomato_test"
-$env:TOMATO_TEST_REDIS_URL = "redis://127.0.0.1:56379/0"
-uv run --locked python -m pytest -ra -m "not live"
-```
-
-```sh
-export TOMATO_TEST_DATABASE_URL=postgresql+asyncpg://tomato:REPLACE_WITH_LOCAL_PASSWORD@127.0.0.1:55432/tomato_test
-export TOMATO_TEST_REDIS_URL=redis://127.0.0.1:56379/0
-uv run --locked python -m pytest -ra -m 'not live'
-```
-
-Replace `REPLACE_WITH_LOCAL_PASSWORD` with your local `POSTGRES_PASSWORD`. When changing that password for an existing volume, use a URL-safe value and update the PostgreSQL role through the password prompt with `docker compose exec db psql -U tomato -d tomato -c '\password tomato'`. Update `.env` and any host or test database URLs, then restart the app services with the updated settings. The database tests skip when no dedicated URL is set. CI supplies PostgreSQL with pgvector and Redis and skips paid calls.
-
-For paid live verification, configure Azure and Gemini and enable evaluator hooks on an isolated loopback gateway. Set `MAX_PROVIDER_ATTEMPTS=1` and `MAX_TOTAL_ATTEMPTS=1` before starting that gateway to keep one billable attempt per logical request. The suite checks text, SSE usage, tool calls, continuation, streamed tool arguments, automatic routing, and both directions of chaos fallback. It uses synthetic prompts and a 128-token output limit. Set `TOMATO_TEAM_API_KEY` to reuse a key or let the suite provision evaluator teams.
-
-```powershell
-$env:TOMATO_RUN_LIVE = "1"
-uv run --locked python -m pytest -ra -m live
-Remove-Item Env:TOMATO_RUN_LIVE
-```
-
-```sh
-TOMATO_RUN_LIVE=1 uv run --locked python -m pytest -ra -m live
-```
-
-After running with the team key issued in the PowerShell example, inspect the ledger summary:
-
-```powershell
-$usage = Invoke-RestMethod -Headers $admin -Uri "http://127.0.0.1:8001/admin/teams/$($team.id)/usage"
-$usage.attempts | Select-Object provider,state,prompt_tokens,completion_tokens,total_tokens,charge_inr
-```
-
-Confirmed token usage uses provider counts. Unconfirmed attempts keep a separate hold until reconciled. Missing actual values appear as null. See the [accounting API contracts](docs/API_CONTRACTS.md#control-plane) for balance, reconciliation, trace and metrics endpoints.
+The Phase 3 runbook also documents the optional Azure embedding check with mocked generation. The [Phase 2 report](docs/reports/PHASE_2_REPORT.md#verification) contains the prior live generation and accounting evidence.
 
 Stop the containers with `docker compose down`. The local Compose volumes retain data.

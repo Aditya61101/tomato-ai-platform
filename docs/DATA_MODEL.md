@@ -25,6 +25,12 @@ Alembic revision `0002_accounting_observability` adds five tables. UTC calendar 
 
 The team row lock serializes admissions, settlements, recovery, reconciliation and budget updates. The lock lives only within a PostgreSQL transaction. Records can move from reserved to dispatched, then to confirmed, released or unconfirmed. Recovery releases expired reserved rows and moves expired dispatched rows to unconfirmed. An authorized reconciliation can settle an unconfirmed row using authoritative evidence. A confirmed row with a null charge can also receive the missing charge. That update adds INR and removes one unpriced attempt in the reservation's original window while preserving confirmed tokens, original settlement time and earlier usage evidence. Retrying the same reconciliation returns the same result. Ledger charges use exact-decimal storage with 20 fractional digits. Token accounting uses the provider-reported total even if it differs from the component sum.
 
+## Phase 3 persistence
+
+Alembic revision `0004_guardrails_cache` adds `semantic_cache_entries`. The cache's unique key combines team, compatibility and exact-request fingerprints. The scope index covers team, compatibility, intent and expiry. A separate expiry index supports bounded cleanup. The pgvector column has variable width, with a constraint requiring the recorded dimensions to match the vector. Plaintext prompts are excluded. Stored responses contain the vetted answer and configured route provenance.
+
+Existing reservations default to `operation_kind=generation`. An embedding reservation has a zero output limit, uses the same monthly budget window, and settles actual input usage or retains an unconfirmed hold. Existing traces default to empty Phase 3 details. The migration preserves usage, keys and trace records. Downgrade to Phase 2 is blocked once embedding accounting exists because Phase 2 cannot represent those records.
+
 ## Planned persistence
 
 | Table | Purpose and integrity constraints |
@@ -32,4 +38,3 @@ The team row lock serializes admissions, settlements, recovery, reconciliation a
 | `prompts`, `prompt_versions` | Team-owned prompt identity, environment promotion pointer and immutable versioned template with variable definitions. |
 | `evaluation_datasets`, `evaluation_examples` | Team-owned versioned test fixtures and scoring expectations. No raw production traffic by default. |
 | `evaluation_runs`, `evaluation_results` | Version and model combinations, status, per-example outputs and aggregate accuracy, latency and cost. |
-| `semantic_cache_entries` | Tenant, effective prompt/model/policy fingerprint, sanitized embedding, response, safety context, TTL and hit metrics. Filter tenant and cache eligibility before evaluating similarity. |

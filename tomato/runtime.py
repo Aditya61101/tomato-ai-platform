@@ -20,6 +20,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from tomato.config import InfrastructureSettings
 from tomato.db.models import ApiKey, Team
 from tomato.db.phase2 import TeamUsageWindow, UsageLedger, UsageReservation
+from tomato.db.phase3 import SemanticEntry
 
 
 class ApiError(Exception):
@@ -150,6 +151,7 @@ def install_common_routes(app: FastAPI) -> None:
                 await session.execute(select(UsageReservation.id).limit(0))
                 await session.execute(select(TeamUsageWindow.team_id).limit(0))
                 await session.execute(select(UsageLedger.reservation_id).limit(0))
+                await session.execute(select(SemanticEntry.id).limit(0))
                 await resources.redis.ping()
         except (SQLAlchemyError, RedisError, OSError, TimeoutError):
             raise ApiError(

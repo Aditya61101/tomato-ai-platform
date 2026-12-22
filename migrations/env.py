@@ -7,6 +7,7 @@ from sqlalchemy.pool import NullPool
 
 from tomato.config import DatabaseSettings
 from tomato.db import phase2 as phase2
+from tomato.db import phase3 as phase3
 from tomato.db.models import Base
 
 

@@ -1,0 +1,562 @@
+[
+  {
+    "id": "equivalent-01",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "What is a quasar?",
+    "right": "Define quasar.",
+    "cosine": 0.998
+  },
+  {
+    "id": "equivalent-02",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "Please define mycelium.",
+    "right": "What does mycelium mean?",
+    "cosine": 0.992
+  },
+  {
+    "id": "equivalent-03",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "Explain how a gyroscope works.",
+    "right": "How does a gyroscope work?",
+    "cosine": 0.988
+  },
+  {
+    "id": "equivalent-04",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "Who wrote The Hobbit?",
+    "right": "Who is the author of The Hobbit?",
+    "cosine": 0.985
+  },
+  {
+    "id": "equivalent-05",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "What is the capital of Japan?",
+    "right": "Which city is the capital of Japan?",
+    "cosine": 0.978
+  },
+  {
+    "id": "equivalent-06",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "In what year was the Royal Observatory founded?",
+    "right": "In which year was the Royal Observatory founded?",
+    "cosine": 0.969
+  },
+  {
+    "id": "equivalent-07",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "What is the chemical symbol for tungsten?",
+    "right": "Which chemical symbol represents tungsten?",
+    "cosine": 0.961
+  },
+  {
+    "id": "equivalent-08",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "Can you explain why copper conducts electricity?",
+    "right": "Explain why copper conducts electricity.",
+    "cosine": 0.952
+  },
+  {
+    "id": "equivalent-09",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "Define pH buffering.",
+    "right": "Give me a definition of pH buffering.",
+    "cosine": 0.936
+  },
+  {
+    "id": "equivalent-10",
+    "label": "equivalent",
+    "split": "calibration",
+    "left": "Define a monad.",
+    "right": "What is a monad?",
+    "cosine": 0.913
+  },
+  {
+    "id": "equivalent-11",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "What is an eclipse?",
+    "right": "Define eclipse.",
+    "cosine": 0.998
+  },
+  {
+    "id": "equivalent-12",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Give me a definition of actuarial notation.",
+    "right": "What does actuarial notation mean?",
+    "cosine": 0.989
+  },
+  {
+    "id": "equivalent-13",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Explain how a centrifugal pump works.",
+    "right": "How does a centrifugal pump work?",
+    "cosine": 0.982
+  },
+  {
+    "id": "equivalent-14",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Explain why salt crystallizes as water evaporates.",
+    "right": "Could you explain why salt crystallizes as water evaporates?",
+    "cosine": 0.978
+  },
+  {
+    "id": "equivalent-15",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "What is the chemical symbol for molybdenum?",
+    "right": "Which chemical symbol represents molybdenum?",
+    "cosine": 0.976
+  },
+  {
+    "id": "equivalent-16",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Who wrote Pride and Prejudice?",
+    "right": "Who is the author of Pride and Prejudice?",
+    "cosine": 0.971
+  },
+  {
+    "id": "equivalent-17",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "What is the capital of Kenya?",
+    "right": "Which city is the capital of Kenya?",
+    "cosine": 0.969
+  },
+  {
+    "id": "equivalent-18",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "In what year was the Great Pyramid of Giza built?",
+    "right": "In which year was the Great Pyramid of Giza built?",
+    "cosine": 0.965
+  },
+  {
+    "id": "equivalent-19",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "What is an alluvial fan?",
+    "right": "Define alluvial fan.",
+    "cosine": 0.963
+  },
+  {
+    "id": "equivalent-20",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Please define a Markov chain.",
+    "right": "What does Markov chain mean?",
+    "cosine": 0.959
+  },
+  {
+    "id": "equivalent-21",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "What does sonata form mean?",
+    "right": "Give me a definition of sonata form.",
+    "cosine": 0.958
+  },
+  {
+    "id": "equivalent-22",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Explain why water boils at 100 °C at sea level.",
+    "right": "Can you explain why water boils at 100 °C at sea level?",
+    "cosine": 0.955
+  },
+  {
+    "id": "equivalent-23",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Define covariance.",
+    "right": "What is covariance?",
+    "cosine": 0.945
+  },
+  {
+    "id": "equivalent-24",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "What is photolithography?",
+    "right": "Please define photolithography.",
+    "cosine": 0.931
+  },
+  {
+    "id": "equivalent-25",
+    "label": "equivalent",
+    "split": "held_out",
+    "left": "Who wrote The Left Hand of Darkness?",
+    "right": "Who is the author of The Left Hand of Darkness?",
+    "cosine": 0.918
+  },
+  {
+    "id": "neighbor-01",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Explain why drying takes 7 days.",
+    "right": "Explain why drying takes 30 days.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-02",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Explain why a material is suitable for insulation.",
+    "right": "Explain why a material is not suitable for insulation.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-03",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Define type 101 aluminum bronze.",
+    "right": "Define type 102 aluminum bronze.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-04",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Explain how evaporation affects condensation.",
+    "right": "Explain how condensation affects evaporation.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-05",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "What is the capital of France?",
+    "right": "Which city is the capital of Germany?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-06",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "What is the chemical symbol for cobalt?",
+    "right": "Which chemical symbol represents copper?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-07",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "In what year was the Suez Canal built?",
+    "right": "In which year was the Panama Canal built?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-08",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Who wrote Emma?",
+    "right": "Who wrote Jane Eyre?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-09",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Explain why 5 kg exceeds 5 g.",
+    "right": "Explain why 5 g exceeds 5 kg.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-10",
+    "label": "neighbor",
+    "split": "calibration",
+    "left": "Explain how 100 USD compares with 100 EUR in a hypothetical example.",
+    "right": "Explain how 100 USD compares with 100 GBP in a hypothetical example.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-11",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Define ARM.",
+    "right": "Define arm.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-12",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain the conversion from Celsius to Fahrenheit.",
+    "right": "Explain the conversion from Fahrenheit to Celsius.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-13",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain why x < y.",
+    "right": "Explain why x > y.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-14",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain the difference between at least 3 and exactly 3 trials.",
+    "right": "Explain the difference between exactly 3 and at least 3 trials.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-15",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "What is the capital of Georgia (country)?",
+    "right": "What is the capital of Georgia (state)?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-16",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain why water boils at 100 °C at sea level.",
+    "right": "Explain why water boils at 100 °C at high altitude.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-17",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "What is a homogeneous mixture?",
+    "right": "What is a heterogeneous mixture?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-18",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Define non-linear interpolation.",
+    "right": "Define linear interpolation.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-19",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain how adding acid to water affects temperature.",
+    "right": "Explain how adding water to acid affects temperature.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-20",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Define 1.5% concentration.",
+    "right": "Define 15% concentration.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-21",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "What is green light?",
+    "right": "What is a green-light signal?",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-22",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain how heat travels through a vacuum.",
+    "right": "Explain how heat travels through air.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-23",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Define a left-handed coordinate system.",
+    "right": "Define a right-handed coordinate system.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-24",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "Explain why all squares are rectangles.",
+    "right": "Explain why some squares are rectangles.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "neighbor-25",
+    "label": "neighbor",
+    "split": "held_out",
+    "left": "What does frequency mean?",
+    "right": "Explain how frequency works.",
+    "cosine": 0.9999
+  },
+  {
+    "id": "bypass-personal",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is my account balance?",
+    "mode": "personal"
+  },
+  {
+    "id": "bypass-dynamic",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is today's weather in Oslo?",
+    "mode": "dynamic"
+  },
+  {
+    "id": "bypass-transaction",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "Explain how to cancel order 1235.",
+    "mode": "transaction"
+  },
+  {
+    "id": "bypass-creative",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "Write a random story about a comet.",
+    "mode": "creative"
+  },
+  {
+    "id": "bypass-multi_turn",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is magnetism?",
+    "mode": "multi_turn"
+  },
+  {
+    "id": "bypass-tools",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is magnetism?",
+    "mode": "tools"
+  },
+  {
+    "id": "bypass-pii",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "Define magnetism for demo@example.test.",
+    "mode": "pii"
+  },
+  {
+    "id": "bypass-chaos",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is magnetism?",
+    "mode": "chaos"
+  },
+  {
+    "id": "bypass-opt_out",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is magnetism?",
+    "mode": "opt_out"
+  },
+  {
+    "id": "bypass-structured",
+    "label": "bypass",
+    "split": "held_out",
+    "left": "Define magnetism.",
+    "right": "What is magnetism?",
+    "mode": "structured"
+  },
+  {
+    "id": "isolation-team",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "team"
+  },
+  {
+    "id": "isolation-model_deployment",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "model_deployment"
+  },
+  {
+    "id": "isolation-temperature",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "temperature"
+  },
+  {
+    "id": "isolation-output_limit",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "output_limit"
+  },
+  {
+    "id": "isolation-routing_policy",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "routing_policy"
+  },
+  {
+    "id": "isolation-guardrails",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "guardrails"
+  },
+  {
+    "id": "isolation-fixed_context",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "fixed_context"
+  },
+  {
+    "id": "isolation-embedding_deployment",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "embedding_deployment"
+  },
+  {
+    "id": "isolation-embedding_dimensions",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "embedding_dimensions"
+  },
+  {
+    "id": "isolation-policy_version",
+    "label": "isolation",
+    "split": "held_out",
+    "left": "Define capillary action.",
+    "right": "Define capillary action.",
+    "mode": "policy_version"
+  }
+]

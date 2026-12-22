@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tomato.accounting.service import Accounting, AccountingUnavailable
 from tomato.config import InfrastructureSettings
 from tomato.db.phase2 import Trace, TraceAttempt, UsageReservation
+from tomato.db.phase3 import SemanticEntry
+from tomato.gateway.cache import expire_entries
 from tomato.observability.events import TraceEvent
 from tomato.observability.publisher import STREAM
 from tomato.runtime import open_resources
@@ -158,6 +160,10 @@ async def reconcile_periodically(
                 LOG.info("Recovered %d expired usage reservations.", count)
         except (AccountingUnavailable, TimeoutError):
             LOG.warning("Usage reconciliation temporarily unavailable.")
+        try:
+            await expire_entries(accounting.sessions)
+        except (SQLAlchemyError, TimeoutError, OSError):
+            LOG.warning("Cache expiration temporarily unavailable.")
         await wait_for_stop(stop, interval)
 
 
@@ -169,9 +175,10 @@ async def main() -> None:
             open_resources(settings) as resources,
             resources.sessions() as session,
         ):
-            await session.execute(select(Trace.request_id).limit(0))
+            await session.execute(select(Trace.details).limit(0))
             await session.execute(select(TraceAttempt.request_id).limit(0))
             await session.execute(select(UsageReservation.id).limit(0))
+            await session.execute(select(SemanticEntry.id).limit(0))
             await resources.redis.ping()
         return
     stop = asyncio.Event()

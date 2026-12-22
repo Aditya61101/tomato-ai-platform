@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
@@ -16,6 +17,7 @@ from tomato.gateway.resilience.errors import Failure, ProviderError
 from tomato.gateway.resilience.state import Outcome, Permit, RedisHealth
 from tomato.gateway.routing.candidates import Candidate, attach_route, prepare, route_scope
 from tomato.gateway.routing.policies import rank_candidates
+from tomato.observability.events import AttemptEvent
 from tomato.runtime import ApiError
 
 LOG = logging.getLogger(__name__)
@@ -159,14 +161,15 @@ class Execution:
         self.request = request
         self.candidates = candidates
         self.attempts: list[Attempt] = []
+        self.embedding_attempt: AttemptEvent | None = None
         self.chaos_excluded = [
             c.route.alias for c in candidates if c.route.provider == context.chaos
         ]
         self.clock = asyncio.get_running_loop().time
         self.deadline = self.clock() + self.settings.gateway_deadline_seconds
 
-    async def complete(self) -> Completion:
-        completion = await self.run(self.generate)
+    async def complete(self, repair: Candidate | None = None) -> Completion:
+        completion = await self.run(self.generate, repair=repair)
         attempt = self.attempts[-1]
         await self.finish(attempt, "neutral" if attempt.safety else "success")
         return completion
@@ -177,25 +180,28 @@ class Execution:
         route = self.attempts[-1].candidate.route
         return {"X-Tomato-Provider": route.provider, "X-Tomato-Model-Alias": route.alias}
 
-    async def run[T](self, operation: Callable[[Attempt], Awaitable[T]]) -> T:
+    async def run[T](
+        self, operation: Callable[[Attempt], Awaitable[T]], *, repair: Candidate | None = None
+    ) -> T:
         last: ProviderError | None = None
         budget_error: BudgetExceeded | None = None
-        counters: dict[ProviderName, int] = {}
+        counters = Counter(attempt.candidate.route.provider for attempt in self.attempts)
         ready_at: dict[ProviderName, float] = {}
         skipped: set[str] = set()
         unaffordable: set[str] = set()
         tried: set[str] = set()
-        candidates = [c for c in self.candidates if c.route.provider != self.context.chaos]
+        planned = [repair] if repair else self.candidates
+        candidates = [c for c in planned if c.route.provider != self.context.chaos]
         try:
             async with asyncio.timeout_at(self.deadline):
                 observed = {}
                 if self.context.principal.policy == "fastest":
-                    metric = "first" if self.context.streaming else "complete"
+                    metric = "first" if self.request.stream else "complete"
                     observed = await self.router.health.latencies(
                         [c.scope for c in candidates], metric
                     )
                 ordered = rank_candidates(
-                    self.candidates,
+                    planned,
                     self.context.principal.policy,
                     self.request,
                     self.settings,
@@ -245,7 +251,7 @@ class Execution:
                     if permit.probe:
                         limit = min(limit, self.settings.breaker_probe_lease_seconds)
                     attempt = Attempt(
-                        len(self.attempts) + 1,
+                        len(self.attempts) + 1 + int(self.embedding_attempt is not None),
                         candidate,
                         permit,
                         min(self.deadline, self.clock() + limit),
@@ -281,6 +287,8 @@ class Execution:
                     if attempt.safety and last.retryable:
                         last = ProviderError("safety")
                     await self.failed(attempt, last)
+                    if repair:
+                        raise last
                     if last.category == "upstream_auth":
                         counters[name] = self.settings.max_provider_attempts
                     elif last.retryable:
@@ -374,7 +382,7 @@ class Execution:
                             await self.router.health.observe(
                                 scope, "first", attempt.first_meaningful_ms
                             )
-                        metric = "stream_total" if self.context.streaming else "complete"
+                        metric = "stream_total" if self.request.stream else "complete"
                         await self.router.health.observe(scope, metric, attempt.seconds * 1000)
             except (ProviderError, TimeoutError):
                 LOG.debug("request=%s health_update_unavailable", self.context.request_id)
@@ -383,7 +391,7 @@ class Execution:
         attempt.failure = error.category
         attempt.upstream_status = error.upstream_status
         attempt.nonbillable = error.nonbillable
-        if not self.context.streaming and error.usage is not None:
+        if not self.request.stream and error.usage is not None:
             attempt.usage = error.usage
         await self.finish(attempt, "failure" if error.retryable else "neutral")
 
@@ -397,8 +405,10 @@ class Execution:
             attempt.seconds = self.clock() - started
         attempt.usage = completion.usage
         for choice in completion.choices:
-            attempt.safety |= choice.finish_reason == "content_filter" or bool(
-                getattr(choice.message, "refusal", None)
+            attempt.safety |= (
+                choice.finish_reason == "content_filter"
+                or bool(choice.message.refusal)
+                or filtered(choice.model_extra.get("content_filter_results"))
             )
             attach_route(
                 choice.message.tool_calls,

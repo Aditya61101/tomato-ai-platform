@@ -65,6 +65,20 @@ class GatewaySettings(ServiceSettings):
     stream_precommit_bytes: int = Field(default=262144, ge=1024, le=4_194_304)
     unrequested_output_estimate: int = Field(default=512, ge=1, le=100_000)
     default_output_tokens: int = Field(default=512, ge=1, le=100_000)
+    semantic_cache_enabled: bool = False
+    cache_similarity_threshold: float = Field(default=0.80, gt=0, le=1)
+    cache_ttl_seconds: int = Field(default=3600, ge=1, le=86_400)
+    cache_max_entry_bytes: int = Field(default=8192, ge=256, le=65_536)
+    cache_max_entries_per_team: int = Field(default=512, ge=1, le=2000)
+    cache_database_timeout_seconds: float = Field(default=0.2, gt=0, le=2)
+    cache_max_embedding_input_bytes: int = Field(default=1024, ge=32, le=8192)
+    azure_openai_embedding_deployment_name: ModelName | None = None
+    azure_openai_embedding_dimensions: int = Field(default=1536, ge=1, le=3072)
+    embedding_connect_timeout_seconds: float = Field(default=5, gt=0, le=30)
+    embedding_read_timeout_seconds: float = Field(default=5, gt=0, le=60)
+    embedding_deadline_seconds: float = Field(default=8, gt=0, le=90)
+    embedding_input_per_million: Money | None = None
+    embedding_price_currency: Literal["USD", "INR"] = "USD"
 
     openai_chat_api_key: SecretStr | None = None
     openai_chat_base_url: HttpUrl = HttpUrl("https://api.openai.com/v1/")
@@ -98,6 +112,23 @@ class GatewaySettings(ServiceSettings):
                 str(endpoint).rstrip("/").removesuffix("/openai/v1") + "/openai/v1/"
             )
         aliases = [route.alias for route in self.provider_routes]
+        if self.semantic_cache_enabled:
+            endpoint = self.azure_openai_chat_base_url
+            if (
+                not self.azure_openai_embedding_deployment_name
+                or self.azure_openai_chat_api_key is None
+                or not self.azure_openai_chat_api_key.get_secret_value().strip()
+                or endpoint is None
+                or endpoint.scheme != "https"
+                or endpoint.username
+                or endpoint.password
+                or endpoint.query
+                or endpoint.fragment
+                or not (endpoint.path or "").rstrip("/").endswith("/openai/v1")
+            ):
+                raise ValueError(
+                    "Semantic cache needs Azure v1 credentials and an embedding deployment."
+                )
         if len(aliases) != len(set(aliases)):
             raise ValueError("Gateway model aliases must be unique.")
         for provider in {route.provider for route in self.provider_routes if route.enabled}:

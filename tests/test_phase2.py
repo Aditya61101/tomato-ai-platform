@@ -34,6 +34,7 @@ from tomato.db.keys import Principal
 from tomato.db.phase2 import TeamUsageWindow, Trace, UsageLedger, UsageReservation
 from tomato.gateway.app import create_app as create_gateway
 from tomato.gateway.providers.config import GatewaySettings
+from tomato.gateway.providers.embedding import AzureEmbedding
 from tomato.gateway.resilience.errors import ProviderError
 from tomato.gateway.routing.candidates import Candidate
 from tomato.observability import publisher, worker
@@ -46,7 +47,13 @@ CHAT = "/v1/chat/completions"
 @pytest.fixture
 def stack(settings, database):
     @asynccontextmanager
-    async def run(*, provider_type=FakeProvider, trace_factory=FakePublisher, **settings_overrides):
+    async def run(
+        *,
+        provider_type=FakeProvider,
+        trace_factory=FakePublisher,
+        embedding_factory=AzureEmbedding,
+        **settings_overrides,
+    ):
         config = GatewaySettings(
             _env_file=None,
             **(
@@ -72,12 +79,14 @@ def stack(settings, database):
             provider_factory=factory,
             health_factory=FakeHealth,
             publisher_factory=trace_factory,
+            embedding_factory=embedding_factory,
         )
         two = create_gateway(
             config,
             provider_factory=factory,
             health_factory=FakeHealth,
             publisher_factory=trace_factory,
+            embedding_factory=embedding_factory,
         )
         ctl = create_control(
             ControlSettings(
@@ -201,7 +210,22 @@ async def test_loopback_completed_requests_have_zero_error_rate(stack):
         trace_worker = worker.TraceWorker(resources.redis, resources.sessions, config)
         for event in events:
             await trace_worker.persist(event)
-        metric = (await admin.get("/admin/metrics", params={"team_id": team})).json()
+        # Traces use the gateway clock, while reservations use the PostgreSQL clock.
+        # Include both recorded times even when Docker and the host disagree briefly.
+        async with resources.sessions() as session:
+            last_reservation = await session.scalar(
+                select(func.max(UsageReservation.created_at)).where(
+                    UsageReservation.team_id == UUID(team)
+                )
+            )
+        assert last_reservation is not None
+        end = max(last_reservation, *(event.occurred_at for event in events))
+        metric = (
+            await admin.get(
+                "/admin/metrics",
+                params={"team_id": team, "end": end + timedelta(microseconds=1)},
+            )
+        ).json()
         assert metric["requests"] == metric["accounting_attempts"] == 4
         assert metric["errors"] == metric["error_rate"] == 0
 
@@ -317,7 +341,9 @@ async def test_rate_limit_is_atomic_and_observes_key_updates(stack):
         )
         redis = app.state.resources.redis
         bucket = f"tomato:phase2:rpm:{UUID(key).hex}"
-        assert await redis.zcard(bucket) == 2 and 0 < await redis.pttl(bucket) <= 60_000
+        admitted = await redis.zrange(bucket, 0, -1, withscores=True)
+        assert len(admitted) == 2
+        assert await redis.pexpiretime(bucket) in {int(score) + 60_000 for _, score in admitted}
         _, separate = await issue(admin, team, rpm=1)
         assert (await chat(two, separate)).status_code == 200
         await admin.patch(f"/admin/teams/{team}/keys/{key}", json={"rpm": 3})

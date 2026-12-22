@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from decimal import Decimal, localcontext
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -49,6 +50,19 @@ class Settlement:
     held_inr: Decimal | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OperationQuote:
+    provider: str
+    route: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    input_price: Decimal | None
+    output_price: Decimal | None
+    currency: str
+    kind: Literal["generation", "embedding"] = "generation"
+
+
 class Accounting:
     def __init__(self, sessions: async_sessionmaker[AsyncSession], timeout: float):
         self.sessions = sessions
@@ -76,10 +90,38 @@ class Accounting:
         output_limit = body.max_completion_tokens or body.max_tokens
         if output_limit is None:
             raise AccountingUnavailable()
-        input_estimate = estimated_input_tokens(body)
-        fx = fx_rate if route.price_currency == "USD" else Decimal(1)
+        await self.reserve_operation(
+            reservation_id,
+            principal,
+            request_id,
+            attempt,
+            OperationQuote(
+                route.provider,
+                route.alias,
+                route.upstream_model,
+                estimated_input_tokens(body),
+                output_limit,
+                route.input_per_million,
+                route.output_per_million,
+                route.price_currency,
+            ),
+            fx_rate,
+            lease_seconds,
+        )
+
+    async def reserve_operation(
+        self,
+        reservation_id: UUID,
+        principal: Principal,
+        request_id: str,
+        attempt: int,
+        quote: OperationQuote,
+        fx_rate: Decimal,
+        lease_seconds: float,
+    ) -> None:
+        fx = fx_rate if quote.currency == "USD" else Decimal(1)
         charge = cost_inr(
-            input_estimate, output_limit, route.input_per_million, route.output_per_million, fx
+            quote.input_tokens, quote.output_tokens, quote.input_price, quote.output_price, fx
         )
         async with self.transaction() as session:
             team = await session.get(Team, principal.team_id, with_for_update=True)
@@ -101,7 +143,7 @@ class Accounting:
                 window = TeamUsageWindow(team_id=team.id, window_start=month)
                 session.add(window)
                 await session.flush()
-            tokens = input_estimate + output_limit
+            tokens = quote.input_tokens + quote.output_tokens
             if team.budget_tokens is not None and (
                 window.confirmed_tokens
                 + window.reserved_tokens
@@ -142,15 +184,16 @@ class Accounting:
                     team_id=team.id,
                     key_id=principal.key_id,
                     window_start=month,
-                    provider=route.provider,
-                    route=route.alias,
-                    model=route.upstream_model,
-                    estimated_input=input_estimate,
-                    output_limit=output_limit,
+                    provider=quote.provider,
+                    route=quote.route,
+                    model=quote.model,
+                    operation_kind=quote.kind,
+                    estimated_input=quote.input_tokens,
+                    output_limit=quote.output_tokens,
                     reserved_inr=charge,
-                    input_price=route.input_per_million,
-                    output_price=route.output_per_million,
-                    currency=route.price_currency,
+                    input_price=quote.input_price,
+                    output_price=quote.output_price,
+                    currency=quote.currency,
                     fx_to_inr=fx,
                     expires_at=now + timedelta(seconds=lease_seconds),
                 )

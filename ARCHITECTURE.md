@@ -1,0 +1,111 @@
+# Tomato AI Platform architecture
+
+Tomato is an internal multi-provider gateway for 40 teams. This document describes the system through Phase 3. The [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md) and [ADRs](docs/adr/) describe implementation details.
+
+## Implemented systems
+
+```mermaid
+flowchart LR
+    Client[API clients] --> Gateway[Gateway data plane]
+    Admin[Platform operators] --> Control[Control plane]
+    Gateway --> Adapters[Async provider adapters]
+    Adapters --> Azure[Azure OpenAI generation and embeddings]
+    Adapters --> Gemini[Gemini generation]
+    Adapters -. optional .-> OpenAI[Direct OpenAI generation]
+    Gateway --> Accounting[Durable accounting]
+    Accounting --> PG[(PostgreSQL with pgvector)]
+    Gateway -->|keys, policy and cache| PG
+    Gateway -->|RPM, breaker, latency observations| Redis[(Redis)]
+    Gateway -. bounded async publisher .-> Stream[Redis Streams trace queue]
+    Stream --- Redis
+    Stream --> Worker[Trace worker]
+    Worker -->|persist then acknowledge| PG
+    Worker -->|reservation recovery and cache expiry| PG
+    Control -->|team, key, policy, usage and trace APIs| PG
+```
+
+The control plane accepts a separate admin credential. Chat keys are tenant-scoped and their digests are stored in PostgreSQL. Each gateway replica reads the team's current policy with authentication and maintains its own asynchronous database pool and outbound clients. Neither the control plane nor the gateway runs application-owned tools.
+
+The prompt registry and evaluation worker are planned for Phase 4. The reference refund agent, admin and observability UI, and deployment are planned for Phase 5. The refund agent will own the mock orders and refund tools and call the gateway for all generation.
+
+## Chat request sequence
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant G as Gateway
+    participant R as Redis
+    participant P as PostgreSQL and pgvector
+    participant A as Provider adapters
+    participant Q as Redis Streams
+    C->>G: OpenAI Chat Completions
+    G->>P: Authenticate and load team policy
+    G->>R: Per-key RPM admission
+    G->>G: Validate schema and tool affinity, check topics, redact PII, plan compatible routes
+    opt Cache eligible
+        G->>P: Tenant-scoped exact lookup
+        opt Exact miss and embedding budget available
+            G->>P: Reserve and record embedding dispatch
+            G->>A: Embed sanitized prompt with configured deployment and dimensions
+            G->>P: Settle embedding usage and query bounded cosine candidates
+            G->>G: Verify deterministic anchors and candidate provenance
+        end
+    end
+    opt No verified cache hit
+        loop Eligible provider attempts within shared deadline
+            G->>R: Acquire deployment breaker permit
+            G->>P: Reserve and record generation dispatch
+            G->>A: Route generation or eligible pre-commit retry or fallback
+            A-->>G: Completion or stream and usage
+            G->>P: Settle reported usage or preserve an unresolved hold
+            G->>R: Report outcome with permit epoch
+        end
+        opt Invalid structured output and an admissible repair
+            G->>P: Reserve and record a distinct repair dispatch
+            G->>A: One repair on the same deployment
+            G->>P: Settle repair and validate its output
+        end
+    end
+    G-->>C: Complete JSON or stream with terminal SSE on success
+    opt Eligible successful completion
+        G->>P: Store vetted answer within team limit
+    end
+    G--)Q: Queue one metadata trace via background publisher
+```
+
+Native text and tool SSE can start before provider settlement. On a committed failure the client receives a sanitized error event and EOF. A successful terminal `[DONE]` follows settlement. Structured SSE is buffered until the answer validates. For both JSON and SSE, an eligible cache insert follows ASGI acceptance of the terminal response write. Trace persistence happens after the response and is independent of accounting.
+
+## Data model
+
+| Table | Identity and relationships |
+| --- | --- |
+| `teams` | Team UUID, routing policy, active status, token and INR budgets, blocked topics. |
+| `api_keys` | Key UUID and FK to `teams`. Unique digest, display prefix, RPM, active and expiry state. |
+| `team_usage_windows` | Team FK and UTC month, with reserved, confirmed, unconfirmed and unpriced usage counters. |
+| `usage_reservations` | Reservation UUID with request/attempt identity, team and key, original month, pricing snapshot, dispatch lease and operation kind. |
+| `usage_ledger` | One row per reservation, with actual provider counts, Decimal INR charge, status and reconciliation evidence. |
+| `traces` | One row per logical request, with tenant, timing, downstream outcome and sanitized cache and guardrail details. |
+| `trace_attempts` | Trace request ID and attempt number, with provider routing and accounting evidence. |
+| `semantic_cache_entries` | Team FK, compatibility and exact fingerprints, intent anchors, vector and dimensions, expiry and vetted answer provenance. |
+
+The prompt, prompt version, evaluation dataset and run tables are planned. The mock orders and refund state belong to the future reference application.
+
+## Trade-offs
+
+| Choice | Effect |
+| --- | --- |
+| PostgreSQL and pgvector | Team isolation, metadata filtering, transactions and vector storage share one database. Exact cosine scans are bounded by team capacity and compatibility. A separate vector service could become relevant at higher data volumes and would add consistency and isolation work. |
+| Redis RPM, breaker and latency state | Multiple gateways coordinate through the same atomic Redis operations. RPM requires Redis availability. Permits are fenced against late completions. |
+| Redis Streams for traces | The gateway uses a bounded in-memory queue and a background publisher. The worker commits before acknowledgment and can reclaim pending messages. Failures and overload can drop traces. |
+| Independent financial accounting | PostgreSQL reservations and settlements survive trace loss. Accounting failure stops further paid work. Optional cache failures can bypass the cache and continue through normal generation admission. Team locks serialize accounting updates and cache capacity checks. |
+| Conservative cache | Exact lookup comes first. A semantic candidate must pass the configured threshold and deterministic checks for intent, retained wording and route compatibility. The 0.80 default is calibrated for Azure OpenAI text-embedding-3-large at 1536 dimensions. Recalibrate when changing the embedding deployment or dimensions. SQL scopes by tenant, policy version, configuration and expiry. Deployment changes behind a reused identity can leave old entries until expiry. |
+| Pattern guardrails | Bounded PII checks and normalized phrase matching cost little and keep matched sensitive input away from providers. Coverage is limited by supported formats, encodings and exact policy phrases. |
+| Structured response buffering | Validation and one budgeted repair finish before structured SSE starts. This improves downstream correctness at the cost of first-content latency. Text and tool streams use incremental forwarding. The bounded JSON Schema subset and no-network resolver cap validation work. |
+| Local Compose | A reproducible development topology, with one instance of each infrastructure service. Production requires private networking, TLS, a secret store and public ingress safeguards. |
+
+## Walkthrough
+
+1. **Where does the hot path end?** The client-facing path ends at response delivery. Authentication, RPM, guardrails, cache lookup, provider work, durable settlement and structured validation run on that path. Successful SSE sends `[DONE]` after settlement and can perform a bounded cache write after the terminal send. Trace publication and persistence run in the background.
+2. **How does the breaker open and close?** Redis opens it after the configured failure threshold. The first eligible request after cooldown obtains the half-open lease. Success closes it, failure reopens it and a neutral result releases the probe. Lease expiry allows a replacement probe. Epochs fence stale results. Routing can choose a compatible alternative before stream commitment.
+3. **How do you stop the cache from serving a wrong answer?** Start with a restricted informational grammar and an exact key scoped to tenant and compatibility. For semantic lookup, require cosine similarity and an exact anchor match before serving an unexpired, vetted entry. Tools, personalization, unsupported contexts, chaos and structured tasks bypass reuse.
+4. **What breaks first at 10× traffic?** Likely pressure points are upstream quotas and long concurrent streams, database connection pools and per-team lock contention during paid bursts, cosine scans as entries fill, and trace queue or worker throughput. Those are predictions. G2 must establish actual limits and p95 overhead under a reproducible load.

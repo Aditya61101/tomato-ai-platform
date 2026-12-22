@@ -71,6 +71,10 @@ The two live streams originally produced `client_cancelled` traces despite confi
 
 The repair was verified using mocked providers. The live results above are operator evidence from before the repair. The historic trace rows still reflect the earlier bug.
 
+### Operator post-fix streaming check
+
+The operator verified Azure OpenAI and Gemini streams after the repair. Both returned HTTP 200 with no trace error code. The two requests produced two confirmed attempts and zero errors, with a total confirmed charge of INR 0.008279. These are operator-provided live results.
+
 ## Confirmed usage with a missing price
 
 Review of `2c2deaf` found that an unlimited INR team could accrue confirmed usage at an unpriced deployment, then be blocked by the unresolved charge when it enabled an INR budget. The admin endpoint now accepts an evidence-backed authoritative charge for that confirmed attempt. Under the existing team lock it adds the charge to the original window and decrements the unpriced count exactly once. It preserves the provider outcome, prompt, completion and total counts, and original settlement time. The budget continues to reject admission while any unpriced attempt remains unresolved in that window.

@@ -20,7 +20,8 @@ class Event(BaseModel):
 
 
 class AttemptEvent(Event):
-    attempt: int = Field(ge=1, le=20)
+    attempt: int = Field(ge=1, le=21)
+    operation_kind: Literal["generation", "embedding"] = "generation"
     reservation_id: UUID
     provider: ProviderName
     route: Alias
@@ -38,6 +39,22 @@ class AttemptEvent(Event):
     held_inr: Amount | None
 
 
+class RequestDetails(Event):
+    cache_status: Literal["exact", "semantic", "miss", "bypass"] | None = None
+    cache_reason: Code | None = None
+    lookup_ms: Millis | None = None
+    similarity: float | None = Field(default=None, ge=0, le=1)
+    cached_provider: ProviderName | None = None
+    cached_route: Alias | None = None
+    redaction_count: Count = 0
+    redactions: dict[Literal["EMAIL", "PHONE", "PAN", "AADHAAR"], Count] = Field(
+        default_factory=dict
+    )
+    guardrail_rejected: bool = False
+    schema_status: Literal["valid", "invalid", "refusal", "tool_call", "mixed_tool"] | None = None
+    repair: Literal["attempted", "success", "failed", "unavailable"] | None = None
+
+
 class TraceEvent(Event):
     request_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
     occurred_at: AwareDatetime
@@ -52,8 +69,9 @@ class TraceEvent(Event):
     latency_ms: Millis
     first_event_ms: Millis | None
     fallback: bool
-    cache_hit: Literal[False] = False
-    attempts: list[AttemptEvent] = Field(max_length=20)
+    cache_hit: bool = False
+    details: RequestDetails = Field(default_factory=RequestDetails)
+    attempts: list[AttemptEvent] = Field(max_length=21)
 
     @model_validator(mode="after")
     def attempt_sequence(self) -> Self:

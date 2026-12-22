@@ -65,7 +65,9 @@ class UsageReservation(Base):
             postgresql_where=text("state IN ('reserved', 'dispatched')"),
         ),
         CheckConstraint(
-            "attempt > 0 AND estimated_input > 0 AND output_limit > 0",
+            "attempt > 0 AND estimated_input > 0 AND "
+            "((operation_kind = 'generation' AND output_limit > 0) OR "
+            "(operation_kind = 'embedding' AND output_limit = 0))",
             name="ck_reservation_estimate",
         ),
         CheckConstraint("reserved_inr >= 0", name="ck_reservation_cost"),
@@ -87,6 +89,7 @@ class UsageReservation(Base):
     key_id: Mapped[UUID] = mapped_column(ForeignKey("api_keys.id"))
     window_start: Mapped[date] = mapped_column(Date)
     provider: Mapped[str] = mapped_column(String(32))
+    operation_kind: Mapped[str] = mapped_column(String(16), server_default="generation")
     route: Mapped[str] = mapped_column(String(100))
     model: Mapped[str] = mapped_column(String(200))
     estimated_input: Mapped[int] = mapped_column(BigInteger)
@@ -167,6 +170,7 @@ class Trace(Base):
     fallback: Mapped[bool] = mapped_column(Boolean)
     cache_hit: Mapped[bool] = mapped_column(Boolean)
     usage: Mapped[dict] = mapped_column(JSONB)
+    details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
 class TraceAttempt(Base):

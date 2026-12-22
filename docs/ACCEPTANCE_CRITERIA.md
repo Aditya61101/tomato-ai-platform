@@ -38,11 +38,41 @@ The initial Phase 0 run passed 53 tests. The final Phase 0 run passed 56 tests a
 
 The full Phase 2 non-live suite passed **129 tests** with both integration services enabled. Four paid cases were deselected. The operator separately verified provider-reported token counts and exact INR charges for Azure OpenAI and Gemini in both streaming and non-streaming requests. The streaming trace repair was verified over loopback with mocked providers. M7's dashboard remains planned. [Phase 2 evidence and PowerShell verification](reports/PHASE_2_REPORT.md#verification)
 
+## Phase 3 verification
+
+| Check | Evidence |
+| --- | --- |
+| Nested guardrails | Tests cover Unicode-aware phrase policy, topic updates, evaluator provisioning, authenticated tenant isolation, escaped PII, signed tool history and sanitized provider input. |
+| Structured output and SSE | Pydantic-produced local references and nullable alternatives cross mocked Azure OpenAI and Gemini transports intact. Unsupported schemas and over-limit expansions are rejected before dispatch. Tests verify one affordable repair dispatch at most, distinct usage accounting, safe handling of refusals, validated SSE and genuine loopback disconnects during buffering. Native stream regression tests pass. |
+| Semantic cache and spend | Real pgvector tests verify exact-first lookup, independent tenant and deployment scopes, expiry, concurrency and ledger-derived embedding spend. On the 70 labelled cases, 20 of 25 equivalent pairs hit and all 25 high-similarity near neighbors were rejected. The 25 exact controls dispatched no upstream work. |
+| Infrastructure | Isolated Compose built and passed readiness for all services. Alembic upgrade, downgrade and re-upgrade preserved seeded Phase 2 data and passed drift checks. |
+
+The latest non-live suite passed **198 tests** with real PostgreSQL/pgvector, a separate Redis instance and mocked providers. Five paid cases were deselected. The operator reported a successful live Phase 3 verification after the timeout fix. Real Azure calibration selected 0.80, with 12/15 held-out equivalent pairs accepted and zero held-out wrong hits. The operator verified an embedding-only billed hit. [Phase 3 evidence and PowerShell commands](reports/PHASE_3_REPORT.md)
+
 ## Later milestones
 
-- Measure cache hit rate and verify TTL, policy fingerprints and cross-tenant isolation.
-- Verify nested redaction, blocked topics, JSON-schema output and exactly one repair on invalid output.
 - Compare two prompt versions and two models on a fixed dataset and promote a version without redeployment.
 - Display request and attempt traces, p50/p95 latency, error rate and team spend in the admin dashboard.
 - Demonstrate refund resolution with all generation calls going through the gateway.
 - Publish the hardware, traffic generator, provider baseline and method alongside the 50-stream overhead measurement.
+
+## Final submission checklist
+
+| Requirement | Evidence or remaining action |
+| --- | --- |
+| Repository is public | Verify anonymous access at submission. |
+| Repository created after the brief unlock | Pending comparison of GitHub creation metadata with the official unlock time. |
+| Default branch is `main` | Confirmed by the operator. |
+| Meaningful commits across the five-day competition window | Pending evidence across the full window. |
+| Secrets audit of current content and Git history | See the [Phase 3 audit](reports/PHASE_3_REPORT.md#secret-audit). Repeat against the final submission refs and files. |
+| README setup, feature status and links | [README](../README.md) documents setup, status and evaluator endpoints. Demo access is pending. |
+| Root architecture diagram, data model and trade-offs | [Architecture](../ARCHITECTURE.md). |
+| Environment template | [`.env.example`](../.env.example) with empty credential fields. |
+| AI usage log | [AI usage log](AI_USAGE_LOG.md). Update as later phases are verified. |
+| Test login or restricted demo access | Pending Phase 5. Verify intentionally restricted access from outside the development environment. |
+| Required endpoints and tool names | [Chat and evaluator contracts](API_CONTRACTS.md#mandatory-evaluator-contracts) verified locally. Verify required refund tool names when M8 lands and check the deployed contracts at submission. |
+| Mandatory M1–M8 | M1–M3 have local and provider evidence as documented. M4–M5 have local infrastructure evidence and operator-reported Phase 3 live verification. M7 backend is verified locally. M6, the M7 dashboard and M8 remain pending. |
+| Live deployment and incognito check | Pending Phase 5 deployment and anonymous browser verification. |
+| Mobile usability | Pending Phase 5 UI and checks. |
+| Final load-test results | Pending G2. Publish the baseline, reproducible workload and measured p95 gateway overhead. |
+| Walkthrough | Phase 3 answers are in [architecture](../ARCHITECTURE.md#walkthrough). Refresh them after Phases 4–5 and benchmark verification. |

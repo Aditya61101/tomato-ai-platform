@@ -32,8 +32,6 @@ async def replicas(settings):
                 "api_key_pepper": uuid4().hex * 2,
                 "provider_routes": [ROUTES[0]],
                 "breaker_failure_threshold": 2,
-                "breaker_cooldown_seconds": 0.12,
-                "breaker_probe_lease_seconds": 0.25,
             }
         ),
     )
@@ -60,7 +58,8 @@ async def test_distributed_state_and_fenced_late_completions(replicas):
     await first.finish(scope, stale, "success")
     assert await redis.hget(first.breaker_key(scope), "state") == b"open"
 
-    await asyncio.sleep(0.15)
+    # Advance the isolated state to its deadline instead of racing a short wall-clock lease.
+    await redis.hset(first.breaker_key(scope), "until_ms", 0)
     results = await asyncio.gather(
         *((first if index % 2 else second).acquire(scope) for index in range(25))
     )
@@ -69,10 +68,10 @@ async def test_distributed_state_and_fenced_late_completions(replicas):
     assert await redis.hget(first.breaker_key(scope), "state") == b"half_open"
     await first.finish(scope, probes[0], "failure")
     assert await second.acquire(scope) is None
-    await asyncio.sleep(0.15)
+    await redis.hset(first.breaker_key(scope), "until_ms", 0)
     probe = await second.acquire(scope)
     assert probe.probe and probe.epoch != probes[0].epoch
-    await asyncio.sleep(0.28)
+    await redis.hset(first.breaker_key(scope), "until_ms", 0)
     replacement = await first.acquire(scope)
     assert replacement.probe and replacement.epoch != probe.epoch
     await second.finish(scope, probe, "success")

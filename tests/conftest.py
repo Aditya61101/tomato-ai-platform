@@ -247,4 +247,19 @@ async def database():
             await asyncio.to_thread(command.check, config)
             yield {"database_url": url, "redis_url": redis}
         finally:
+            # This fixture validated an empty dedicated database before creating any test records.
+            cleanup = create_async_engine(url, hide_parameters=True)
+            try:
+                async with cleanup.begin() as connection:
+                    await connection.execute(
+                        text(
+                            "DELETE FROM usage_ledger WHERE reservation_id IN "
+                            "(SELECT id FROM usage_reservations WHERE operation_kind = 'embedding')"
+                        )
+                    )
+                    await connection.execute(
+                        text("DELETE FROM usage_reservations WHERE operation_kind = 'embedding'")
+                    )
+            finally:
+                await cleanup.dispose()
             await asyncio.to_thread(command.downgrade, config, "base")
