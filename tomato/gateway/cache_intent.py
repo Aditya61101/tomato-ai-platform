@@ -58,6 +58,27 @@ EXCLUDED_FORM = re.compile(
     r"exchange rate (?:for|of|from|between))\b)",
     re.IGNORECASE,
 )
+# Bare questions about measured values can imply a live observation without words
+# such as "current" or "today". Keep explicit definitions and stable concepts (for
+# example, time complexity) distinct from requests for a changing value.
+OBSERVATION_FRAME = re.compile(
+    r"^(?:what (?:is|are) (?!the definition of )|(?:can you explain|"
+    r"could you explain|please explain|explain) )",
+    re.IGNORECASE,
+)
+OBSERVED_QUANTITY = re.compile(
+    r"^(?:the )?(?:.+?['’]s )?"
+    r"(?:(?:local|air|outside|outdoor|indoor|average|daily) )?"
+    r"(?:time|date|day|temperature|humidity|air quality|visibility|wind speed|"
+    r"water level|exchange rate|market value|net worth|valuation|value|quote)"
+    r"(?:$| (?:in|at|of|for|on|near|between|from|to|outside|inside|here|there)\b)",
+    re.IGNORECASE,
+)
+OBSERVED_VALUE = re.compile(
+    r"(?:^| )(?:worth|trading at|selling for|costing)"
+    r"(?:$| (?:in|at|for|on)\b)",
+    re.IGNORECASE,
+)
 ALLOWED_PUNCTUATION = frozenset(" '-’‐‑–—.,():+/%$€£₹¥=<>≤≥°&^")
 
 
@@ -77,6 +98,10 @@ def informational_intent(text: str) -> tuple[str, str] | None:
         if match is None:
             continue
         anchor = match["anchor"]
+        if OBSERVATION_FRAME.match(phrase) and (
+            OBSERVED_QUANTITY.match(anchor) or OBSERVED_VALUE.search(anchor)
+        ):
+            return None
         if kind == "definition" and anchor.startswith(("a ", "an ")):
             anchor = anchor.split(" ", 1)[1]
         words = WORDS.findall(unicodedata.normalize("NFKC", anchor))

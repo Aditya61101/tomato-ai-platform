@@ -274,6 +274,61 @@ async def test_risky_near_neighbors_do_not_enter_the_cache(stack, left, right):
         )
 
 
+async def test_repeated_implicit_live_observations_never_replay_cached_content(stack):
+    class FreshProvider(FakeProvider):
+        async def complete(self, request, route):
+            result = await super().complete(request, route)
+            result.choices[0].message.content = f"Observation {len(self.requests)}"
+            return result
+
+    questions = (
+        "What is the temperature in Kolkata?",
+        "What is the time in Kolkata?",
+        "What is the date?",
+        "What is Bitcoin worth?",
+        "What is the exchange rate?",
+    )
+    async with stack(
+        provider_type=FreshProvider, embedding_factory=MockEmbedding, **CACHE_CONFIG
+    ) as (
+        app,
+        client,
+        _,
+        admin,
+        providers,
+        _,
+    ):
+        team, _, key = await provision(admin)
+        for question in questions:
+            first = await chat(client, key, messages=prompt(question))
+            second = await chat(client, key, messages=prompt(question))
+            assert first.status_code == second.status_code == 200
+            assert first.json()["usage"]["total_tokens"] == 13
+            assert second.json()["usage"]["total_tokens"] == 13
+            assert (
+                first.json()["choices"][0]["message"]["content"]
+                != second.json()["choices"][0]["message"]["content"]
+            )
+        assert not app.state.embedding.calls
+        assert sum(len(provider.requests) for provider in providers) == 2 * len(questions)
+        events = app.state.trace_publisher.events
+        assert len(events) == 2 * len(questions)
+        assert all(
+            event.details.cache_status == "bypass"
+            and event.details.cache_reason == "unsupported_intent"
+            and [attempt.operation_kind for attempt in event.attempts] == ["generation"]
+            for event in events
+        )
+        ledger = (await usage(admin, team))["attempts"]
+        assert len(ledger) == 2 * len(questions)
+        assert all(entry["operation_kind"] == "generation" for entry in ledger)
+        async with app.state.resources.sessions() as session:
+            count = await session.scalar(
+                select(func.count(SemanticEntry.id)).where(SemanticEntry.team_id == UUID(team))
+            )
+            assert count == 0
+
+
 async def test_policy_changes_block_cached_prompts_and_isolate_teams(stack):
     async with stack(embedding_factory=MockEmbedding, **CACHE_CONFIG) as (
         app,

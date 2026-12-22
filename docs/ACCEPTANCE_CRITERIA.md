@@ -47,7 +47,7 @@ The full Phase 2 non-live suite passed **129 tests** with both integration servi
 | Semantic cache and spend | Real pgvector tests verify exact-first lookup, independent tenant and deployment scopes, expiry, concurrency and ledger-derived embedding spend. On the 70 labelled cases, 20 of 25 equivalent pairs hit and all 25 high-similarity near neighbors were rejected. The 25 exact controls dispatched no upstream work. |
 | Infrastructure | Isolated Compose built and passed readiness for all services. Alembic upgrade, downgrade and re-upgrade preserved seeded Phase 2 data and passed drift checks. |
 
-The latest non-live suite passed **198 tests** with real PostgreSQL/pgvector, a separate Redis instance and mocked providers. Five paid cases were deselected. The operator reported a successful live Phase 3 verification after the timeout fix. Real Azure calibration selected 0.80, with 12/15 held-out equivalent pairs accepted and zero held-out wrong hits. The operator verified an embedding-only billed hit. [Phase 3 evidence and PowerShell commands](reports/PHASE_3_REPORT.md)
+The latest non-live suite passed **198 tests** with real PostgreSQL/pgvector, a separate Redis instance and mocked providers. Five paid cases were deselected. The operator reported a successful live Phase 3 verification after the timeout fix. Real Azure calibration selected 0.80, with 12/15 held-out equivalent pairs accepted and zero held-out wrong hits. The operator verified an embedding-only billed hit and repeated all 12 live checks at threshold 0.80; the near-neighbor was rejected by the verifier and all attempts were confirmed. [Phase 3 evidence and PowerShell commands](reports/PHASE_3_REPORT.md)
 
 ## Later milestones
 
