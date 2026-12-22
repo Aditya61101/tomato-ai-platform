@@ -20,6 +20,7 @@ from tomato.contracts.teams import (
     TeamPatch,
     TeamView,
 )
+from tomato.control.usage import register_usage_routes
 from tomato.db.keys import create_team, issue_key
 from tomato.db.models import ApiKey, Team
 from tomato.runtime import ApiError, SingleBearer, install_common_routes, open_resources, sessions
@@ -130,5 +131,7 @@ def create_app(settings: ControlSettings | None = None) -> FastAPI:
             await session.flush()
             return KeyView.model_validate(key)
 
+    app.state.settings = settings
     app.include_router(router)
+    register_usage_routes(app, require_admin)
     return app

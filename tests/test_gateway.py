@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import pytest
 from openai import AsyncOpenAI
 
-from tests.conftest import FakeHealth, app_client
+from tests.conftest import FakeHealth, FakePublisher, app_client, fake_admission
 from tomato.db.keys import Principal
 from tomato.gateway import app as gateway_app
 from tomato.gateway.pii import redact_text
@@ -19,7 +19,13 @@ async def gateway(settings, fake_providers, monkeypatch):
 
     monkeypatch.setattr(gateway_app, "authenticate", authenticate)
     providers, factory = fake_providers
-    app = gateway_app.create_app(settings, provider_factory=factory, health_factory=FakeHealth)
+    app = gateway_app.create_app(
+        settings,
+        provider_factory=factory,
+        health_factory=FakeHealth,
+        admission_factory=fake_admission,
+        publisher_factory=FakePublisher,
+    )
     async with app_client(app) as client:
         client.headers["Authorization"] = "Bearer test-key"
         yield client, providers

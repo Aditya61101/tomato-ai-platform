@@ -1,4 +1,4 @@
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -30,14 +30,14 @@ def validate_secret(value: SecretStr) -> SecretStr:
     return value
 
 
-class ServiceSettings(DatabaseSettings):
+class InfrastructureSettings(DatabaseSettings):
     redis_url: SecretStr
-    api_key_pepper: SecretStr
-
-    @field_validator("api_key_pepper")
-    @classmethod
-    def validate_pepper(cls, value: SecretStr) -> SecretStr:
-        return validate_secret(value)
+    accounting_timeout_seconds: float = Field(default=3, gt=0, le=30)
+    trace_queue_capacity: int = Field(default=1024, ge=1, le=32768)
+    trace_stream_maxlen: int = Field(default=10000, ge=100, le=1_000_000)
+    trace_max_deliveries: int = Field(default=5, ge=1, le=50)
+    trace_claim_idle_seconds: float = Field(default=30, ge=1, le=600)
+    reconciliation_interval_seconds: float = Field(default=15, gt=0, le=3600)
 
     @field_validator("redis_url")
     @classmethod
@@ -52,3 +52,12 @@ class ServiceSettings(DatabaseSettings):
         except ValueError:
             pass
         raise ValueError("Provide a redis:// or rediss:// URL.")
+
+
+class ServiceSettings(InfrastructureSettings):
+    api_key_pepper: SecretStr
+
+    @field_validator("api_key_pepper")
+    @classmethod
+    def validate_pepper(cls, value: SecretStr) -> SecretStr:
+        return validate_secret(value)

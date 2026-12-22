@@ -17,18 +17,29 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from tomato.config import ServiceSettings
+from tomato.config import InfrastructureSettings
 from tomato.db.models import ApiKey, Team
+from tomato.db.phase2 import TeamUsageWindow, UsageLedger, UsageReservation
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, kind: str = "invalid_request_error"):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        kind: str = "invalid_request_error",
+        *,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.headers = headers or {}
         self.body = {"error": {"message": message, "type": kind, "param": None, "code": code}}
 
     def response(self) -> JSONResponse:
-        headers = {"WWW-Authenticate": "Bearer"} if self.status == 401 else None
+        headers = self.headers | ({"WWW-Authenticate": "Bearer"} if self.status == 401 else {})
         return JSONResponse(self.body, status_code=self.status, headers=headers)
 
 
@@ -42,7 +53,8 @@ class RequestIdMiddleware:
             return
 
         request_id = uuid4().hex
-        scope.setdefault("state", {})["request_id"] = request_id
+        # Lifespan adapters may hand out the same backing state dictionary.
+        scope["state"] = {**scope.get("state", {}), "request_id": request_id}
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -59,7 +71,7 @@ class Resources:
 
 
 @asynccontextmanager
-async def open_resources(settings: ServiceSettings) -> AsyncIterator[Resources]:
+async def open_resources(settings: InfrastructureSettings) -> AsyncIterator[Resources]:
     async with AsyncExitStack() as stack:
         engine = create_async_engine(
             settings.database_url.get_secret_value(),
@@ -96,10 +108,12 @@ def install_common_routes(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError) -> JSONResponse:
+        _request.state.error_code = exc.code
         return exc.response()
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+        _request.state.error_code = "invalid_request"
         return ApiError(
             400, "invalid_request", "The request body or parameters are invalid."
         ).response()
@@ -133,6 +147,9 @@ def install_common_routes(app: FastAPI) -> None:
             async with asyncio.timeout(5), resources.sessions() as session:
                 await session.execute(select(Team.id).limit(0))
                 await session.execute(select(ApiKey.id).limit(0))
+                await session.execute(select(UsageReservation.id).limit(0))
+                await session.execute(select(TeamUsageWindow.team_id).limit(0))
+                await session.execute(select(UsageLedger.reservation_id).limit(0))
                 await resources.redis.ping()
         except (SQLAlchemyError, RedisError, OSError, TimeoutError):
             raise ApiError(

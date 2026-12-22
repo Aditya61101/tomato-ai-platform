@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from redis.asyncio import Redis
 from starlette.responses import JSONResponse
 
+from tomato.accounting.service import Accounting
 from tomato.contracts.chat import ChatRequest, Completion
 from tomato.contracts.teams import (
     EvalProviders,
@@ -17,18 +18,33 @@ from tomato.contracts.teams import (
     KeyCreate,
     TeamCreate,
 )
-from tomato.db.keys import authenticate, create_team, issue_key
+from tomato.db.keys import Principal, authenticate, create_team, issue_key
 from tomato.gateway.pii import redact_messages
 from tomato.gateway.providers.base import Provider
 from tomato.gateway.providers.config import GatewaySettings, ProviderName
 from tomato.gateway.providers.transport import CompatibleProvider
+from tomato.gateway.resilience.rate_limit import RateLimiter
 from tomato.gateway.resilience.state import RedisHealth
 from tomato.gateway.routing.candidates import validate_history
 from tomato.gateway.routing.engine import RequestContext, Router
 from tomato.gateway.streaming import ChatStream
-from tomato.runtime import ApiError, SingleBearer, install_common_routes, open_resources, sessions
+from tomato.observability.publisher import TraceMiddleware, TracePublisher
+from tomato.runtime import (
+    ApiError,
+    Resources,
+    SingleBearer,
+    install_common_routes,
+    open_resources,
+    sessions,
+)
 
 team_bearer = SingleBearer(scheme_name="TeamBearer", auto_error=False)
+
+
+def admission(resources: Resources, settings: GatewaySettings) -> tuple[RateLimiter, Accounting]:
+    return RateLimiter(resources.redis), Accounting(
+        resources.sessions, settings.accounting_timeout_seconds
+    )
 
 
 def create_app(
@@ -36,6 +52,10 @@ def create_app(
     *,
     provider_factory: Callable[[ProviderName, GatewaySettings], Provider] = CompatibleProvider,
     health_factory: Callable[[Redis, GatewaySettings], RedisHealth] = RedisHealth,
+    admission_factory: Callable[
+        [Resources, GatewaySettings], tuple[RateLimiter, Accounting]
+    ] = admission,
+    publisher_factory: Callable[[Redis, GatewaySettings], TracePublisher] = TracePublisher,
 ) -> FastAPI:
     settings = settings or GatewaySettings()
     provider_names = sorted({route.provider for route in settings.provider_routes if route.enabled})
@@ -49,13 +69,31 @@ def create_app(
                 client = provider_factory(name, settings)
                 stack.push_async_callback(client.aclose)
                 providers[name] = client
+            app.state.rate_limiter, accounting = admission_factory(app.state.resources, settings)
             app.state.router = Router(
-                settings, providers, health_factory(app.state.resources.redis, settings)
+                settings, providers, health_factory(app.state.resources.redis, settings), accounting
             )
+            publisher = publisher_factory(app.state.resources.redis, settings)
+            publisher.start()
+            app.state.trace_publisher = publisher
+            stack.push_async_callback(publisher.close)
             yield
 
     app = FastAPI(title="Tomato Gateway", lifespan=lifespan)
+    app.add_middleware(TraceMiddleware)
     install_common_routes(app)
+
+    async def authenticated(
+        request: Request,
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(team_bearer)],
+    ) -> Principal:
+        token = credentials.credentials if credentials else None
+        async with sessions(request)() as session:
+            principal = await authenticate(session, token, settings.api_key_pepper)
+        if principal is None:
+            raise ApiError(401, "invalid_api_key", "A valid team API key is required.")
+        request.state.principal = principal
+        return principal
 
     @app.post(
         "/v1/chat/completions",
@@ -65,14 +103,9 @@ def create_app(
     async def complete(
         body: ChatRequest,
         request: Request,
-        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(team_bearer)],
+        principal: Annotated[Principal, Depends(authenticated)],
     ) -> Response:
-        token = credentials.credentials if credentials else None
-        async with sessions(request)() as session:
-            principal = await authenticate(session, token, settings.api_key_pepper)
-        if principal is None:
-            raise ApiError(401, "invalid_api_key", "A valid team API key is required.")
-
+        request.state.streaming = body.stream
         chaos = None
         if settings.enable_eval_hooks and (headers := request.headers.getlist("X-Tomato-Chaos")):
             if len(headers) == 1:
@@ -87,12 +120,16 @@ def create_app(
                 )
         affinity = validate_history(body, principal.team_id, settings.api_key_pepper)
         safe = redact_messages(body)
+        await request.app.state.rate_limiter.admit(
+            principal.key_id, principal.rpm, request.state.request_id
+        )
         router: Router = request.app.state.router
         execution = router.execution(
             RequestContext(principal, request.state.request_id, body.model, body.stream, chaos),
             safe,
             affinity,
         )
+        request.state.execution = execution
         if body.stream:
             return ChatStream(execution.stream(), execution.selection_headers)
         completion = None

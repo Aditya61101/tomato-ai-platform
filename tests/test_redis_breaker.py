@@ -6,7 +6,7 @@ import httpx
 import pytest
 from redis.asyncio import Redis
 
-from tests.conftest import ROUTES, app_client
+from tests.conftest import ROUTES, FakePublisher, app_client, fake_admission
 from tests.test_gateway import PROMPT
 from tomato.db.keys import Principal
 from tomato.gateway import app as gateway_app
@@ -110,8 +110,18 @@ async def test_real_redis_ewma_and_shared_gateway_breaker(replicas, monkeypatch)
             "breaker_cooldown_seconds": 2,
         }
     )
-    one = gateway_app.create_app(config, provider_factory=factory)
-    two = gateway_app.create_app(config, provider_factory=factory)
+    one = gateway_app.create_app(
+        config,
+        provider_factory=factory,
+        admission_factory=fake_admission,
+        publisher_factory=FakePublisher,
+    )
+    two = gateway_app.create_app(
+        config,
+        provider_factory=factory,
+        admission_factory=fake_admission,
+        publisher_factory=FakePublisher,
+    )
     async with app_client(one) as client1, app_client(two) as client2:
         assert (
             await client1.post("/v1/chat/completions", json=PROMPT | {"model": "auto"})

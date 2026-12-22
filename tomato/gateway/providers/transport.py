@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 import httpx
 from anyio import CancelScope
 
-from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk
+from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk, Usage
 from tomato.gateway.providers.config import GatewaySettings, ProviderName, RouteConfig
 from tomato.gateway.resilience.errors import ProviderError, retry_after_seconds
 
@@ -188,6 +188,7 @@ class CompatibleProvider:
         return payload
 
     async def complete(self, request: ChatRequest, route: RouteConfig) -> Completion:
+        frame = None
         try:
             async with (
                 asyncio.timeout(self.deadline),
@@ -207,15 +208,23 @@ class CompatibleProvider:
                             choice.finish_reason = "tool_calls"
                 return completion
         except httpx.ConnectTimeout:
-            raise ProviderError("connect_timeout") from None
+            raise ProviderError("connect_timeout", nonbillable=True) from None
         except httpx.ReadTimeout:
             raise ProviderError("read_timeout") from None
         except (TimeoutError, httpx.TimeoutException):
             raise ProviderError("timeout") from None
+        except httpx.ConnectError:
+            raise ProviderError("transport", nonbillable=True) from None
         except httpx.HTTPError:
             raise ProviderError("transport") from None
         except (ValueError, RecursionError):
-            raise ProviderError("protocol") from None
+            usage = None
+            if isinstance(frame, dict) and frame.get("usage") is not None:
+                try:
+                    usage = Usage.model_validate(frame["usage"])
+                except ValueError:
+                    pass
+            raise ProviderError("protocol", usage=usage) from None
 
     async def stream(
         self, request: ChatRequest, route: RouteConfig
@@ -261,16 +270,24 @@ class CompatibleProvider:
                 )
                 if self.name == "gemini":
                     index_gemini_tools(chunk, tool_indices)
+                elif any(
+                    call.get("index") is None
+                    for choice in chunk.choices
+                    for call in choice.delta.tool_calls or []
+                ):
+                    raise ProviderError("protocol")
                 finished |= any(
                     choice.index == 0 and choice.finish_reason for choice in chunk.choices
                 )
                 yield chunk
         except httpx.ConnectTimeout:
-            raise ProviderError("connect_timeout") from None
+            raise ProviderError("connect_timeout", nonbillable=response is None) from None
         except httpx.ReadTimeout:
             raise ProviderError("read_timeout") from None
         except (TimeoutError, httpx.TimeoutException):
             raise ProviderError("timeout") from None
+        except httpx.ConnectError:
+            raise ProviderError("transport", nonbillable=response is None) from None
         except httpx.HTTPError:
             raise ProviderError("transport") from None
         except (ValueError, RecursionError):

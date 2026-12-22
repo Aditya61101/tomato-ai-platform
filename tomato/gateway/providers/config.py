@@ -64,6 +64,7 @@ class GatewaySettings(ServiceSettings):
     stream_precommit_events: int = Field(default=64, ge=1, le=1024)
     stream_precommit_bytes: int = Field(default=262144, ge=1024, le=4_194_304)
     unrequested_output_estimate: int = Field(default=512, ge=1, le=100_000)
+    default_output_tokens: int = Field(default=512, ge=1, le=100_000)
 
     openai_chat_api_key: SecretStr | None = None
     openai_chat_base_url: HttpUrl = HttpUrl("https://api.openai.com/v1/")

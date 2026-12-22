@@ -5,9 +5,18 @@ x-backend: &backend
 
 x-database-url: &database-url "postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/tomato"
 
-x-runtime: &runtime
+x-storage: &storage
   DATABASE_URL: *database-url
   REDIS_URL: ${TOMATO_CONTAINER_REDIS_URL:-redis://redis:6379/0}
+  ACCOUNTING_TIMEOUT_SECONDS: ${ACCOUNTING_TIMEOUT_SECONDS:-3}
+  TRACE_QUEUE_CAPACITY: ${TRACE_QUEUE_CAPACITY:-1024}
+  TRACE_STREAM_MAXLEN: ${TRACE_STREAM_MAXLEN:-10000}
+  TRACE_MAX_DELIVERIES: ${TRACE_MAX_DELIVERIES:-5}
+  TRACE_CLAIM_IDLE_SECONDS: ${TRACE_CLAIM_IDLE_SECONDS:-30}
+  RECONCILIATION_INTERVAL_SECONDS: ${RECONCILIATION_INTERVAL_SECONDS:-15}
+
+x-runtime: &runtime
+  <<: *storage
   API_KEY_PEPPER: ${API_KEY_PEPPER:-}
 
 x-dependencies: &dependencies
@@ -86,6 +95,7 @@ services:
       STREAM_PRECOMMIT_EVENTS: ${STREAM_PRECOMMIT_EVENTS:-64}
       STREAM_PRECOMMIT_BYTES: ${STREAM_PRECOMMIT_BYTES:-262144}
       UNREQUESTED_OUTPUT_ESTIMATE: ${UNREQUESTED_OUTPUT_ESTIMATE:-512}
+      DEFAULT_OUTPUT_TOKENS: ${DEFAULT_OUTPUT_TOKENS:-512}
       OPENAI_CHAT_API_KEY: ${OPENAI_CHAT_API_KEY:-}
       OPENAI_CHAT_BASE_URL: ${OPENAI_CHAT_BASE_URL:-https://api.openai.com/v1/}
       AZURE_OPENAI_CHAT_API_KEY: ${AZURE_OPENAI_CHAT_API_KEY:-}
@@ -109,6 +119,18 @@ services:
       - "127.0.0.1:8001:8000"
     depends_on: *dependencies
     healthcheck: *ready
+
+  trace-worker:
+    <<: *backend
+    command: ["python", "-m", "tomato.observability.worker"]
+    environment: *storage
+    depends_on: *dependencies
+    healthcheck:
+      test: ["CMD", "python", "-m", "tomato.observability.worker", "--check"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 5s
 
 volumes:
   postgres-data:

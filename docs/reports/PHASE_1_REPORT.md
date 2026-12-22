@@ -52,6 +52,8 @@ Breaker hashes are stored under `tomato:phase1:breaker:<scope>`, with state, gen
 
 ## Verification
 
+A subsequent operator-run consolidated live check passed Azure OpenAI, Gemini and bidirectional chaos. The direct OpenAI case was skipped because its route was unconfigured. The results below record the separate Phase 1 implementation runs.
+
 The deterministic and real-service suite passed **101 tests**, with **4 opt-in live cases skipped** by default. PostgreSQL tests covered the current policy taking effect on the next request. Real Redis tests verified concurrency, shared state between gateway instances, cooldowns, failed and successful probes, expired leases, and stale results. Ruff lint, formatting, lock validation and Compose configuration checks passed. Both service images built and passed readiness in temporary Compose containers.
 
 | Live check | Evidence across the opt-in runs |

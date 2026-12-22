@@ -102,7 +102,8 @@ async def test_live_provider_through_gateway(live_gateway, provider):
         assert raw.headers["x-tomato-provider"] == provider
         text = raw.parse()
         assert text.choices[0].message.content and text.choices[0].finish_reason == "stop"
-        assert text.usage is None or text.usage.total_tokens > 0
+        assert text.usage is not None, f"{provider} returned no actual non-streaming usage."
+        assert text.usage.total_tokens > 0
 
         stream_usage = (
             {"stream_options": {"include_usage": True}} if route.supports_stream_usage else {}
@@ -118,8 +119,14 @@ async def test_live_provider_through_gateway(live_gateway, provider):
         assert any(c["delta"].get("content") for frame in frames for c in frame["choices"])
         assert any(c.get("finish_reason") == "stop" for frame in frames for c in frame["choices"])
         usages = [frame["usage"] for frame in frames if frame.get("usage") is not None]
+        if route.supports_stream_usage:
+            assert usages, f"{provider} returned no actual streaming usage."
         assert all(usage["total_tokens"] > 0 for usage in usages)
-        print(f"{provider}: text and SSE verified; streaming usage reported: {bool(usages)}.")
+        counts = usages[-1]["total_tokens"] if usages else "unavailable"
+        print(
+            f"{provider}: actual total tokens completion={text.usage.total_tokens}, "
+            f"stream={counts}."
+        )
 
     tool_choice = {"type": "function", "function": {"name": "lookup_order"}}
     if not route.supports_named_tool_choice:

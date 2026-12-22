@@ -19,6 +19,7 @@ class Principal:
     team_id: UUID
     key_id: UUID
     policy: Policy = "cheapest"
+    rpm: int = 60
 
 
 def key_digest(plaintext: str, pepper: SecretStr) -> str:
@@ -49,7 +50,7 @@ async def authenticate(
     if token is None or KEY_PATTERN.fullmatch(token) is None:
         return None
     statement = (
-        select(ApiKey.team_id, ApiKey.id, Team.default_routing_policy)
+        select(ApiKey.team_id, ApiKey.id, Team.default_routing_policy, ApiKey.rpm)
         .join(Team, Team.id == ApiKey.team_id)
         .where(
             ApiKey.digest == key_digest(token, pepper),

@@ -1,6 +1,14 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
 
 from tomato.contracts.teams import Input
 
@@ -135,10 +143,62 @@ class Usage(Output):
     total_tokens: NonNegativeInt
 
 
+ToolId = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^\S+$")]
+
+
+class UpstreamFunction(Output):
+    name: FunctionName
+    arguments: str
+
+
+class UpstreamToolCall(Output):
+    id: ToolId
+    type: Literal["function"]
+    function: UpstreamFunction
+    index: NonNegativeInt | None = None
+    extra_content: dict[str, JsonValue] | None = None
+
+
+class UpstreamFunctionFragment(Output):
+    name: FunctionName | None = None
+    arguments: str | None = None
+
+
+class UpstreamToolFragment(Output):
+    id: ToolId | None = None
+    type: Literal["function"] | None = None
+    index: NonNegativeInt | None = None
+    function: UpstreamFunctionFragment | None = None
+    extra_content: dict[str, JsonValue] | None = None
+
+    @model_validator(mode="after")
+    def validate_fragment(self) -> Self:
+        if (
+            self.index is None
+            and self.id is None
+            and self.function is None
+            and self.extra_content is None
+        ):
+            raise ValueError("Tool delta must identify a tool call or carry a fragment.")
+        return self
+
+
+def validate_tool_call(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    UpstreamToolCall.model_validate(value)
+    return value
+
+
+def validate_tool_fragment(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    UpstreamToolFragment.model_validate(value)
+    return value
+
+
 class ChoiceMessage(Output):
     role: Literal["assistant"]
     content: str | None = None
-    tool_calls: list[dict[str, JsonValue]] | None = None
+    tool_calls: list[Annotated[dict[str, JsonValue], AfterValidator(validate_tool_call)]] | None = (
+        None
+    )
     refusal: str | None = None
 
 
@@ -151,7 +211,9 @@ class Choice(Output):
 class Delta(Output):
     role: Literal["assistant"] | None = None
     content: str | None = None
-    tool_calls: list[dict[str, JsonValue]] | None = None
+    tool_calls: (
+        list[Annotated[dict[str, JsonValue], AfterValidator(validate_tool_fragment)]] | None
+    ) = None
     refusal: str | None = None
 
 

@@ -27,13 +27,22 @@ The initial Phase 0 run passed 53 tests. The final Phase 0 run passed 56 tests a
 - Real Redis tests cover concurrent recovery admission, generation fencing, lease expiry, failed and successful probes, and shared breaker state across gateway instances.
 - Provider mocks verify transient fallback, retry timing and budgets, output commitment and truncation, usage handling, cancellation, tool replay, and isolated chaos. Live Azure OpenAI and Gemini checks exercised text, streaming, function calls and replay, plus both directions of chaos fallback. [Phase 1 evidence and limitations](reports/PHASE_1_REPORT.md#verification)
 
+## Phase 2 verification
+
+| Check | Evidence |
+| --- | --- |
+| Distributed per-key RPM | Real Redis and two gateway instances admitted only the configured number of concurrent requests. Tests verified rolling expiry, `Retry-After`, key isolation, admin updates, one admission across retries and fail-closed Redis errors. |
+| Team quotas and durable accounting | Real PostgreSQL tests verified zero token and INR budgets, evaluator limits, concurrent admissions across keys, tenant isolation, and exact Decimal settlement. Tests confirmed overrun handling, original-window settlement, independent retry accounting, conservative recovery, idempotency and safe streaming termination when settlement fails. |
+| Asynchronous observability | Tests verified trace redelivery, commit before acknowledgement, deduplicated writes, bounded backpressure, metadata privacy and accounting independence. Loopback HTTP tests verified a zero error rate for mixed successful responses and accurate traces for early disconnect, terminal write failure and committed provider failure. Authenticated APIs returned ledger-derived spend, team/provider summaries, percentiles and rates, with pagination and defined empty results. |
+| Reproducible infrastructure | Python 3.13.15 and the existing uv lockfile passed dependency and lint checks. Alembic round trips preserved Phase 1 team and key rows and passed drift checks. The gateway, control plane and worker built and passed readiness against PostgreSQL and Redis in an isolated Compose stack. |
+
+The full Phase 2 non-live suite passed **126 tests** with both integration services enabled. Four paid cases were deselected. The operator separately verified provider-reported token counts and exact INR charges for Azure OpenAI and Gemini in both streaming and non-streaming requests. The streaming trace repair was verified over loopback with mocked providers. M7's dashboard remains planned. [Phase 2 evidence and PowerShell verification](reports/PHASE_2_REPORT.md#verification)
+
 ## Later milestones
 
-- Confirm all routing policies and fallback conditions under controlled failures, including per-request chaos isolation.
-- Verify enforceable RPM, token and INR limits under concurrency, and reconcile successful and failed provider attempts with actual usage.
 - Measure cache hit rate and verify TTL, policy fingerprints and cross-tenant isolation.
 - Verify nested redaction, blocked topics, JSON-schema output and exactly one repair on invalid output.
 - Compare two prompt versions and two models on a fixed dataset and promote a version without redeployment.
-- Report durable request and attempt traces, p50/p95 and error rate plus team spend.
+- Display request and attempt traces, p50/p95 latency, error rate and team spend in the admin dashboard.
 - Demonstrate refund resolution with all generation calls going through the gateway.
 - Publish the hardware, traffic generator, provider baseline and method alongside the 50-stream overhead measurement.

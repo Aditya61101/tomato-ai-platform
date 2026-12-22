@@ -9,7 +9,7 @@ import httpx
 import pytest
 from openai import AsyncOpenAI
 
-from tests.conftest import ROUTES, FakeHealth, app_client
+from tests.conftest import ROUTES, FakeHealth, FakePublisher, app_client, fake_admission
 from tests.test_gateway import PROMPT
 from tests.test_providers import CHUNK, COMPLETION
 from tomato.db.keys import Principal
@@ -72,6 +72,8 @@ async def scenario(settings, monkeypatch, handler, *, routes=None, policy="cheap
         config,
         provider_factory=factory,
         health_factory=lambda *_: health,
+        admission_factory=fake_admission,
+        publisher_factory=FakePublisher,
     )
     async with app_client(app) as client:
         client.headers["Authorization"] = "Bearer test-key"
@@ -612,3 +614,67 @@ async def test_function_choice_preserved(settings, monkeypatch, choice):
             ],
         )
     assert response.status_code == 200 and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"id": ""},
+        {"type": "custom"},
+        {"function": {"name": "lookup", "arguments": 3}},
+    ],
+)
+async def test_malformed_upstream_tools_fall_back(settings, monkeypatch, invalid):
+    async def handle(name, _payload):
+        if name == "gemini":
+            return completion(name)
+        call = {
+            "id": "tool_1",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+        } | invalid
+        return completion(
+            name,
+            choices=[
+                {
+                    "index": 0,
+                    "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "tool_calls": [call]},
+                }
+            ],
+        )
+
+    async with scenario(settings, monkeypatch, handle) as (client, calls, health, _):
+        assert (await chat(client)).json()["model"] == "gemini"
+    assert [provider for provider, _ in calls] == ["azure_openai", "gemini"]
+    assert health.outcomes[0][1] == "failure"
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_malformed_streamed_tool_after_commit_cannot_switch(settings, monkeypatch, committed):
+    async def handle(name, _payload):
+        ordinary = CHUNK | {"model": name}
+        if name == "gemini":
+            return sse(ordinary, ordinary | {"choices": [TERMINAL]})
+        malformed = ordinary | {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {"index": -1, "id": "tool_1", "function": {"name": "lookup"}}
+                        ]
+                    },
+                }
+            ]
+        }
+        frames = [ordinary, malformed] if committed else [malformed]
+        return sse(*frames)
+
+    async with scenario(settings, monkeypatch, handle) as (client, calls, _, _):
+        response = await chat(client, stream=True)
+    if committed:
+        assert "provider_protocol_error" in response.text and "[DONE]" not in response.text
+        assert len(calls) == 1
+    else:
+        assert "gemini" in response.text and "[DONE]" in response.text and len(calls) == 2

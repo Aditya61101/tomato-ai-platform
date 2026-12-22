@@ -11,13 +11,24 @@ The key includes an independent random display prefix and a 256-bit URL-safe sec
 
 Each configured route specifies a provider, alias, upstream model or deployment, capabilities, priority, optional exact-decimal prices per million tokens, cold-start latency baselines and an initial quality score. `USD_TO_INR` controls conversion for comparative estimates. Phase 1 leaves the PostgreSQL schema unchanged. Redis persists expiring breaker generations and latency averages under deployment-scoped keys. [Redis state design](adr/0003-distributed-circuit-breaker.md)
 
+## Phase 2 persistence
+
+Alembic revision `0002_accounting_observability` adds five tables. UTC calendar months use PostgreSQL server time. Settlement keeps the reservation's original month.
+
+| Table | Purpose |
+| --- | --- |
+| `team_usage_windows` | One row per team and month. Confirmed, reserved and unconfirmed token and INR counters plus an unpriced attempt count. |
+| `usage_reservations` | One row per request and attempt number, with team, key, deployment, estimates, effective output cap, lease, status and pricing snapshot. |
+| `usage_ledger` | One row per reservation once finalized or quarantined. Holds the reported prompt, completion and total counts, known INR charge, outcome and reconciliation evidence reference. Price and FX snapshot come from the referenced reservation. |
+| `traces` | Unique request ID, authenticated identity, routing metadata, time, status, application error code, latency and logical usage summary. |
+| `trace_attempts` | One row per trace and attempt number. Holds validated metadata, timing and usage evidence. |
+
+The team row lock serializes admissions, settlements, recovery and budget updates. The lock lives only within a PostgreSQL transaction. Records can move from reserved to dispatched, then to confirmed, released or unconfirmed. Recovery releases expired reserved rows and moves expired dispatched rows to unconfirmed. An authorized reconciliation can settle an unconfirmed row once using authoritative evidence. Retrying the same reconciliation returns the same result. Ledger charges use Decimal component pricing and exact-decimal storage with 20 fractional digits. Token accounting uses the provider-reported total even if it differs from the component sum.
+
 ## Planned persistence
 
 | Table | Purpose and integrity constraints |
 | --- | --- |
-| `usage_reservations` | Team, key, request ID, budget window, maximum reserved INR and tokens, expiry and state. Unique request reservation and transactional check against available balance. |
-| `usage_ledger` | Team, key, request and billable attempt IDs, actual token counts, settled INR, price/FX snapshot, and settlement timestamps. Idempotent settlement keys and durable reconciliation. |
-| `traces`, `trace_attempts` | Team and request IDs, redacted routing and timing metadata, provider outcomes and attempt sequence. Deduplicate stream redelivery and index team/time queries. |
 | `prompts`, `prompt_versions` | Team-owned prompt identity, environment promotion pointer and immutable versioned template with variable definitions. |
 | `evaluation_datasets`, `evaluation_examples` | Team-owned versioned test fixtures and scoring expectations. No raw production traffic by default. |
 | `evaluation_runs`, `evaluation_results` | Version and model combinations, status, per-example outputs and aggregate accuracy, latency and cost. |

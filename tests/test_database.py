@@ -1,19 +1,14 @@
 import asyncio
 import hmac
-import os
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
-import pytest_asyncio
-from alembic import command
-from alembic.config import Config
 from redis.asyncio import Redis
 from sqlalchemy import select, text
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from tests.conftest import SERVICE_CONFIG, app_client
+from tests.conftest import SERVICE_CONFIG, FakePublisher, app_client
 from tests.test_gateway import PROMPT
 from tomato.control.app import ControlSettings
 from tomato.control.app import create_app as create_control
@@ -27,49 +22,13 @@ ADMIN = "a" * 48
 ADMIN_AUTH = {"Authorization": f"Bearer {ADMIN}"}
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def database():
-    url = os.environ.get("TOMATO_TEST_DATABASE_URL")
-    redis = os.environ.get("TOMATO_TEST_REDIS_URL")
-    if not url:
-        pytest.skip("Set TOMATO_TEST_DATABASE_URL to run PostgreSQL integration tests.")
-    if not redis:
-        pytest.fail("Set TOMATO_TEST_REDIS_URL when running PostgreSQL integration tests.")
-    if not (make_url(url).database or "").endswith("_test"):
-        pytest.fail("Use a dedicated database with a name ending in _test.")
-    engine = create_async_engine(url, hide_parameters=True)
-    try:
-        async with engine.connect() as connection:
-            tables = await connection.scalars(
-                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-            )
-            if set(tables) - {"alembic_version"}:
-                pytest.fail("Use an empty dedicated test database.")
-            if await connection.scalar(text("SELECT to_regclass('public.alembic_version')")):
-                if await connection.scalar(text("SELECT count(*) FROM alembic_version")):
-                    pytest.fail("Use a test database without an applied migration.")
-    finally:
-        await engine.dispose()
-
-    config = Config("alembic.ini")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("DATABASE_URL", url)
-        await asyncio.to_thread(command.upgrade, config, "head")
-        try:
-            await asyncio.to_thread(command.downgrade, config, "base")
-            await asyncio.to_thread(command.upgrade, config, "head")
-            await asyncio.to_thread(command.check, config)
-            yield {"database_url": url, "redis_url": redis}
-        finally:
-            await asyncio.to_thread(command.downgrade, config, "base")
-
-
 @pytest.fixture
 def services(settings, database, fake_providers):
     _, factory = fake_providers
     gateway = create_gateway(
         GatewaySettings(_env_file=None, **(settings.model_dump() | database)),
         provider_factory=factory,
+        publisher_factory=FakePublisher,
     )
     control = create_control(
         ControlSettings(_env_file=None, **(SERVICE_CONFIG | database), admin_token=ADMIN)
@@ -83,7 +42,7 @@ async def test_migrations(database):
         async with engine.connect() as connection:
             assert (
                 await connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0001_foundation"
+                == "0002_accounting_observability"
             )
             assert await connection.scalar(
                 text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
@@ -93,7 +52,16 @@ async def test_migrations(database):
                     "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
                 )
             )
-            assert list(names) == ["alembic_version", "api_keys", "teams"]
+            assert list(names) == [
+                "alembic_version",
+                "api_keys",
+                "team_usage_windows",
+                "teams",
+                "trace_attempts",
+                "traces",
+                "usage_ledger",
+                "usage_reservations",
+            ]
     finally:
         await engine.dispose()
 
@@ -214,7 +182,7 @@ async def test_control_plane_scope_and_one_time_keys(services):
         assert update.json()["budget_tokens"] == 300
 
         chat.headers["Authorization"] = f"Bearer {key['api_key']}"
-        request = PROMPT | {"model": "primary"}
+        request = PROMPT | {"model": "primary", "max_completion_tokens": 24}
         assert (await chat.post("/v1/chat/completions", json=request)).status_code == 200
         revoked = await admin.patch(f"{team_keys}/{key['id']}", json={"active": False, "rpm": 80})
         assert revoked.json()["active"] is False

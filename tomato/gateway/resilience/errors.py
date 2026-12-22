@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Literal
 
+from tomato.contracts.chat import Usage
 from tomato.runtime import ApiError
 
 Failure = Literal[
@@ -79,12 +80,16 @@ class ProviderError(ApiError):
         *,
         upstream_status: int | None = None,
         retry_after: float | None = None,
+        nonbillable: bool = False,
+        usage: Usage | None = None,
     ):
         super().__init__(*ERRORS[category])
         self.category = category
         self.upstream_status = upstream_status
         self.retry_after = retry_after
         self.retryable = category in TRANSIENT
+        self.nonbillable = nonbillable
+        self.usage = usage
 
 
 def retry_after_seconds(value: str | None, *, now: datetime | None = None) -> float | None:

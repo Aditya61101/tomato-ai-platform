@@ -1,14 +1,24 @@
+import asyncio
+import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+import pytest_asyncio
+from alembic import command
+from alembic.config import Config
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from tomato.accounting.service import Settlement
 from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk
 from tomato.gateway.providers.config import GatewaySettings, ProviderName, RouteConfig
 from tomato.gateway.resilience.state import Permit, RedisHealth
+from tomato.observability.publisher import TracePublisher
 
 SERVICE_CONFIG = {
     "database_url": "postgresql+asyncpg://tomato:test@127.0.0.1:55432/tomato_test",
@@ -147,6 +157,42 @@ class FakeProvider:
         self.closed = True
 
 
+class FakeAdmission:
+    async def admit(self, *_args):
+        pass
+
+    async def reserve(self, *_args):
+        pass
+
+    async def dispatch(self, *_args):
+        pass
+
+    async def settle(self, _id, usage, _outcome, *, nonbillable=False):
+        if usage is not None:
+            return Settlement("confirmed", actual_tokens=usage.total_tokens)
+        return Settlement("released" if nonbillable else "unconfirmed")
+
+
+def fake_admission(*_args):
+    fake = FakeAdmission()
+    return fake, fake
+
+
+class FakePublisher(TracePublisher):
+    def __init__(self, *_args):
+        self.events = []
+        self.dropped = 0
+
+    def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+    def enqueue(self, event):
+        self.events.append(event)
+
+
 @pytest.fixture
 def fake_providers():
     providers: dict[ProviderName, FakeProvider] = {}
@@ -165,3 +211,40 @@ async def app_client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
             transport=httpx.ASGITransport(app=manager.app), base_url="http://tomato.test"
         ) as client:
             yield client
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def database():
+    url = os.environ.get("TOMATO_TEST_DATABASE_URL")
+    redis = os.environ.get("TOMATO_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("Set TOMATO_TEST_DATABASE_URL to run PostgreSQL integration tests.")
+    if not redis:
+        pytest.fail("Set TOMATO_TEST_REDIS_URL when running PostgreSQL integration tests.")
+    if not (make_url(url).database or "").endswith("_test"):
+        pytest.fail("Use a dedicated database with a name ending in _test.")
+    engine = create_async_engine(url, hide_parameters=True)
+    try:
+        async with engine.connect() as connection:
+            tables = await connection.scalars(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            )
+            if set(tables) - {"alembic_version"}:
+                pytest.fail("Use an empty dedicated test database.")
+            if await connection.scalar(text("SELECT to_regclass('public.alembic_version')")):
+                if await connection.scalar(text("SELECT count(*) FROM alembic_version")):
+                    pytest.fail("Use a test database without an applied migration.")
+    finally:
+        await engine.dispose()
+
+    config = Config("alembic.ini")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("DATABASE_URL", url)
+        await asyncio.to_thread(command.upgrade, config, "head")
+        try:
+            await asyncio.to_thread(command.downgrade, config, "base")
+            await asyncio.to_thread(command.upgrade, config, "head")
+            await asyncio.to_thread(command.check, config)
+            yield {"database_url": url, "redis_url": redis}
+        finally:
+            await asyncio.to_thread(command.downgrade, config, "base")

@@ -3,9 +3,11 @@ import logging
 import random
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
+from uuid import UUID, uuid4
 
 from anyio import CancelScope
 
+from tomato.accounting.service import Accounting, BudgetExceeded, Settlement
 from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk, Usage
 from tomato.db.keys import Principal
 from tomato.gateway.providers.base import Provider
@@ -44,6 +46,10 @@ class Attempt:
     upstream_status: int | None = None
     outcome: Outcome | None = None
     cancelled: bool = False
+    reservation_id: UUID = field(default_factory=uuid4)
+    settlement: Settlement | None = None
+    nonbillable: bool = False
+    observed_usage: Usage | None = None
 
 
 @dataclass(slots=True)
@@ -73,6 +79,7 @@ class Router:
         settings: GatewaySettings,
         providers: dict[ProviderName, Provider],
         health: RedisHealth,
+        accounting: Accounting,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         random_fraction: Callable[[], float] = random.random,
@@ -80,6 +87,7 @@ class Router:
         self.settings = settings
         self.providers = providers
         self.health = health
+        self.accounting = accounting
         self.sleep = sleep
         self.random_fraction = random_fraction
         self.routes = {route.alias: route for route in settings.provider_routes}
@@ -106,6 +114,15 @@ class Router:
             if prepared is None:
                 excluded[alias] = reason
                 continue
+            if prepared.max_tokens is None and prepared.max_completion_tokens is None:
+                limit = min(
+                    self.settings.default_output_tokens,
+                    route.max_output_tokens or self.settings.default_output_tokens,
+                )
+                parameter = route.token_limit_parameter or (
+                    "max_tokens" if route.provider == "gemini" else "max_completion_tokens"
+                )
+                setattr(prepared, parameter, limit)
             candidates.append(Candidate(route, scope, prepared))
         LOG.debug(
             "request=%s policy=%s excluded=%s",
@@ -162,9 +179,11 @@ class Execution:
 
     async def run[T](self, operation: Callable[[Attempt], Awaitable[T]]) -> T:
         last: ProviderError | None = None
+        budget_error: BudgetExceeded | None = None
         counters: dict[ProviderName, int] = {}
         ready_at: dict[ProviderName, float] = {}
         skipped: set[str] = set()
+        unaffordable: set[str] = set()
         tried: set[str] = set()
         candidates = [c for c in self.candidates if c.route.provider != self.context.chaos]
         try:
@@ -199,6 +218,7 @@ class Execution:
                         c
                         for c, _ in ranked
                         if c.scope not in skipped
+                        and c.route.alias not in unaffordable
                         and counters.get(c.route.provider, 0) < self.settings.max_provider_attempts
                         and ready_at.get(c.route.provider, 0) < self.deadline
                     ]
@@ -220,9 +240,7 @@ class Execution:
                             candidate.route.alias,
                         )
                         continue
-                    tried.add(candidate.scope)
                     name = candidate.route.provider
-                    counters[name] = counters.get(name, 0) + 1
                     limit = self.settings.provider_deadline_seconds
                     if permit.probe:
                         limit = min(limit, self.settings.breaker_probe_lease_seconds)
@@ -233,6 +251,18 @@ class Execution:
                         min(self.deadline, self.clock() + limit),
                         candidate.route.alias != preferred,
                     )
+                    try:
+                        await self.admit(attempt)
+                    except BudgetExceeded as exc:
+                        unaffordable.add(candidate.route.alias)
+                        if (
+                            budget_error is None
+                            or budget_error.code == "budget_pricing_unavailable"
+                        ):
+                            budget_error = exc
+                        continue
+                    tried.add(candidate.scope)
+                    counters[name] = counters.get(name, 0) + 1
                     self.attempts.append(attempt)
                     try:
                         async with asyncio.timeout_at(attempt.deadline):
@@ -265,9 +295,57 @@ class Execution:
                         raise last
         except TimeoutError:
             raise ProviderError("deadline") from None
-        raise last or ProviderError("unavailable")
+        raise budget_error or last or ProviderError("unavailable")
+
+    async def admit(self, attempt: Attempt) -> None:
+        accounting = self.router.accounting
+        try:
+            await accounting.reserve(
+                attempt.reservation_id,
+                self.context.principal,
+                self.context.request_id,
+                attempt.number,
+                attempt.candidate,
+                self.settings.usd_to_inr,
+                self.settings.gateway_deadline_seconds
+                + self.settings.accounting_timeout_seconds
+                + 10,
+            )
+            await accounting.dispatch(attempt.reservation_id)
+            if self.clock() >= attempt.deadline:
+                raise ProviderError("deadline")
+        except BudgetExceeded:
+            await self.finish_health(attempt, "neutral")
+            raise
+        except BaseException:
+            # The provider was never invoked, even if the dispatch commit raced cancellation.
+            with CancelScope(shield=True):
+                try:
+                    await accounting.settle(
+                        attempt.reservation_id, None, "undispatched", nonbillable=True
+                    )
+                except ApiError:
+                    pass
+                finally:
+                    await self.finish_health(attempt, "neutral")
+            raise
 
     async def finish(self, attempt: Attempt, outcome: Outcome) -> None:
+        with CancelScope(shield=True):
+            try:
+                attempt.settlement = await self.router.accounting.settle(
+                    attempt.reservation_id,
+                    attempt.usage,
+                    "cancelled" if attempt.cancelled else attempt.failure or outcome,
+                    nonbillable=attempt.nonbillable,
+                )
+            except ApiError:
+                if not attempt.cancelled:
+                    raise
+            finally:
+                await self.finish_health(attempt, outcome)
+
+    async def finish_health(self, attempt: Attempt, outcome: Outcome) -> None:
         attempt.outcome = outcome
         route = attempt.candidate.route
         LOG.debug(
@@ -304,6 +382,9 @@ class Execution:
     async def failed(self, attempt: Attempt, error: ProviderError) -> None:
         attempt.failure = error.category
         attempt.upstream_status = error.upstream_status
+        attempt.nonbillable = error.nonbillable
+        if not self.context.streaming and error.usage is not None:
+            attempt.usage = error.usage
         await self.finish(attempt, "failure" if error.retryable else "neutral")
 
     async def generate(self, attempt: Attempt) -> Completion:
@@ -338,8 +419,6 @@ class Execution:
             attempt.seconds += self.clock() - started
         if chunk is None:
             return None
-        if chunk.usage is not None:
-            attempt.usage = chunk.usage
         for field_name in ("prompt_filter_results", "prompt_annotations"):
             for annotation in getattr(chunk, field_name, None) or []:
                 if isinstance(annotation, dict):
@@ -357,6 +436,10 @@ class Execution:
                 attempt.candidate.scope,
                 self.settings.api_key_pepper,
             )
+        if chunk.usage is not None:
+            attempt.observed_usage = chunk.usage
+            if attempt.terminal:
+                attempt.usage = chunk.usage
         return chunk
 
     async def precommit(self, attempt: Attempt) -> PreparedStream:
@@ -403,6 +486,8 @@ class Execution:
                     yield public
             if not attempt.terminal:
                 raise ProviderError("protocol")
+            # A complete upstream stream can report usage before its terminal event.
+            attempt.usage = attempt.usage or attempt.observed_usage
             outcome = "neutral" if attempt.safety else "success"
         except (asyncio.CancelledError, GeneratorExit):
             attempt.cancelled = True
@@ -413,6 +498,7 @@ class Execution:
                 error = ProviderError("safety")
             attempt.failure = error.category
             attempt.upstream_status = error.upstream_status
+            attempt.nonbillable = error.nonbillable
             outcome = "failure" if error.retryable else "neutral"
             raise error from None
         finally:

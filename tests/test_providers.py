@@ -5,7 +5,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.conftest import ROUTES, FakeHealth, app_client
+from tests.conftest import ROUTES, FakeHealth, FakePublisher, app_client, fake_admission
 from tests.test_gateway import PROMPT
 from tomato.contracts.chat import ChatRequest, CompletionChunk
 from tomato.db.keys import Principal
@@ -180,7 +180,13 @@ async def test_real_transport_sse_through_gateway(settings, monkeypatch, outcome
 
     monkeypatch.setattr(gateway_app, "authenticate", authenticate)
     async with app_client(
-        gateway_app.create_app(settings, provider_factory=factory, health_factory=FakeHealth)
+        gateway_app.create_app(
+            settings,
+            provider_factory=factory,
+            health_factory=FakeHealth,
+            admission_factory=fake_admission,
+            publisher_factory=FakePublisher,
+        )
     ) as client:
         response = await client.post(
             "/v1/chat/completions",
@@ -249,7 +255,13 @@ async def test_azure_sse_preserves_filter_annotations(
 
     monkeypatch.setattr(gateway_app, "authenticate", authenticate)
     async with app_client(
-        gateway_app.create_app(config, provider_factory=factory, health_factory=FakeHealth)
+        gateway_app.create_app(
+            config,
+            provider_factory=factory,
+            health_factory=FakeHealth,
+            admission_factory=fake_admission,
+            publisher_factory=FakePublisher,
+        )
     ) as client:
         response = await client.post(
             "/v1/chat/completions", json=PROMPT | {"model": "azure", "stream": True}
