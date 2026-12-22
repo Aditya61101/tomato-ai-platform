@@ -33,7 +33,7 @@ An atomic Redis Lua operation uses server time to remove admissions at least 60 
 - **Estimate and pricing.** The input estimate uses serialized UTF-8 byte length plus fixed per-message and envelope overhead. It can diverge from deployment tokenization or provider-added context. The gateway enforces the requested output limit or `DEFAULT_OUTPUT_TOKENS` (512 by default), subject to the configured cap and the route's native token parameter. Configure both deployment prices per million tokens in `PROVIDER_ROUTES`, choose `price_currency`, and set `USD_TO_INR` for USD pricing. Missing prices or two zero placeholders make a route unavailable for an INR-budgeted team. An unresolved unpriced attempt also prevents admitting a new INR charge in that window.
 - **Confirmed and released.** Successful and failed attempts with reported usage preserve all three counts as received. The token budget uses the provider's total. The INR charge uses `((prompt_tokens × input_price) + (completion_tokens × output_price)) × fx_to_inr / 1,000,000`, using `Decimal` and the saved snapshot. Settlement replaces the reservation with actual usage and charges, frees unused capacity and preserves overruns. Definitely undispatched or nonbillable attempts release the hold.
 - **Unconfirmed.** Potentially billable attempts without conclusive usage retain the estimated capacity separately from confirmed spend. Missing actual values are null. An interrupted stream with only an interim usage sample retains a hold. Expiry releases undispatched reservations and quarantines potentially dispatched attempts. The dispatch marker is conservative if a process stops between recording dispatch and sending upstream.
-- **Recovery.** The trace worker periodically scans expired reservations, independent of its Redis consumer. The admin API can resolve an unconfirmed hold using authoritative usage or evidence of non-billability. A reconciliation of an unpriced hold can supply an authoritative INR charge. A repeated identical resolution is idempotent. Conflicting repeats receive HTTP 409. Settlement storage failure leaves the durable reservation available for recovery.
+- **Recovery.** The trace worker periodically scans expired reservations, independent of its Redis consumer. The admin API can resolve an unconfirmed hold using authoritative usage or evidence of non-billability. Confirming an unpriced hold requires the authoritative INR charge along with usage. A confirmed attempt with a missing charge can be reconciled using `outcome: "confirmed"`, `charge_inr` and `evidence_ref`. That operation preserves actual token counts and applies the charge to the original window. A repeated identical resolution is idempotent. Conflicting repeats receive HTTP 409. Settlement storage failure leaves the durable reservation available for recovery.
 
 ## Trace pipeline
 
@@ -48,7 +48,7 @@ The gateway retains the OpenAI-compatible error envelope. RPM exhaustion returns
 | Control plane path | Data |
 | --- | --- |
 | `GET /admin/teams/{team_id}/usage` | Limits, confirmed usage, active reservations, unconfirmed holds, remaining capacity and paginated Accounting attempts for the chosen month. |
-| `POST /admin/teams/{team_id}/usage/{reservation_id}/reconcile` | Evidence-backed resolution of an unconfirmed hold. |
+| `POST /admin/teams/{team_id}/usage/{reservation_id}/reconcile` | Evidence-backed resolution of an unconfirmed hold or a missing confirmed INR charge. |
 | `GET /admin/traces` and `GET /admin/traces/{request_id}` | Paginated metadata with team/time filtering, or a single trace with its attempts and optional team scope. |
 | `GET /admin/metrics` | Request and attempt counts, team and provider breakdowns, p50/p95 request latency, error/fallback/cache rates and ledger-based spend. Rates divide matching outcomes by all matching traces. Empty traffic yields null rates and percentiles. |
 
@@ -71,16 +71,23 @@ The two live streams originally produced `client_cancelled` traces despite confi
 
 The repair was verified using mocked providers. The live results above are operator evidence from before the repair. The historic trace rows still reflect the earlier bug.
 
+## Confirmed usage with a missing price
+
+Review of `2c2deaf` found that an unlimited INR team could accrue confirmed usage at an unpriced deployment, then be blocked by the unresolved charge when it enabled an INR budget. The admin endpoint now accepts an evidence-backed authoritative charge for that confirmed attempt. Under the existing team lock it adds the charge to the original window and decrements the unpriced count exactly once. It preserves the provider outcome, prompt, completion and total counts, and original settlement time. The budget continues to reject admission while any unpriced attempt remains unresolved in that window.
+
+Revision `0003_usage_charge_evidence` adds nullable fields for separate charge evidence and its timestamp. These fields preserve the usage evidence on legacy entries that were manually confirmed before the charge was available. New reconciliations of unconfirmed, unpriced usage require both authoritative usage and a charge, including an explicit zero when supported by evidence.
+
 ## Verification
 
 | Check | Observed result |
 | --- | --- |
 | Reviewed Phase 1 baseline | 94 passed, with database/Redis integration and paid cases skipped in that baseline run. |
-| Full Phase 2 suite after the SSE fix | **126 passed, 4 live cases deselected** with `uv run --locked python -m pytest -ra -m "not live"` on Python 3.13.15, disposable PostgreSQL and real Redis. Providers were mocked in deterministic tests. |
+| Full Phase 2 non-live suite | **129 passed, 4 live cases deselected** with `uv run --locked python -m pytest -ra -m "not live"` on Python 3.13.15, disposable PostgreSQL and real Redis. Providers were mocked in deterministic tests. |
+| Unpriced charge reconciliation | Integration tests verified fail-closed INR admission, the exact charge applied to the original window, concurrent idempotent reconciliation, preserved usage and evidence, and admission resuming for a priced route. Conflicting and cross-team requests returned 409 and 404 respectively. |
 | SSE lifecycle regressions | Real loopback HTTP tests reproduced the original false cancellation and verified the repair. Four mixed requests produced one trace each, four confirmed attempts and a 0% error rate. Tests also verified cleanup cancellation after the terminal write, genuine early disconnect, failed terminal writes with confirmed upstream usage, and preservation of a committed provider error. |
 | Manual verification script | The PowerShell blocks parsed. The embedded Python verifier accepted an exact synthetic INR charge in both JSON and SSE responses and rejected a difference of `0.00000000000000000001` INR. |
 | Lock and lint | `uv sync --locked`, `uv lock --check`, `uv run --locked ruff check .` and `uv run --locked ruff format --check .` passed. |
-| Migrations | Full downgrade/re-upgrade and drift checks passed against a disposable database. A separate Phase 1-to-Phase 2 round trip preserved the seeded team and key, retained pgvector and passed `alembic check`. |
+| Migrations | Full downgrade/re-upgrade and drift checks passed against a disposable database. A Phase 1-to-Phase 2 round trip preserved the seeded team and key and retained pgvector. A separate `0002` → `0003` → `0002` → `0003` round trip preserved a seeded confirmed-but-unpriced ledger row, its evidence and its window counters. `alembic check` passed. |
 | Docker Compose | `docker compose config --quiet` and `docker compose build gateway control trace-worker` passed. An isolated project with empty provider configuration passed health checks for PostgreSQL, Redis, gateway, control plane and trace worker. Gateway and control returned HTTP 200 for `/healthz` and `/readyz`. The authenticated control metrics endpoint also returned HTTP 200. |
 
 The integration suite exercises real Redis admission across two gateway instances, evaluator RPM and INR limits, concurrent multi-key budgets, tenant isolation, exact price/FX settlement, late settlement, overrun, expiry, idempotency, interrupted streams, accounting fail-stop and trace redelivery. It also covers privacy, rates, percentiles and ledger-derived spend. One early concurrency run exposed shared ASGI request state. The gateway now assigns a distinct request ID per request, verified through the concurrent chat API test. [Phase 2 tests](../../tests/test_phase2.py)

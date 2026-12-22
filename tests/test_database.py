@@ -42,7 +42,7 @@ async def test_migrations(database):
         async with engine.connect() as connection:
             assert (
                 await connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0002_accounting_observability"
+                == "0003_usage_charge_evidence"
             )
             assert await connection.scalar(
                 text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")

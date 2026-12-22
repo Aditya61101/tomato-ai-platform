@@ -40,12 +40,16 @@ All `/admin` endpoints require `Authorization: Bearer <ADMIN_TOKEN>`.
 | `GET /admin/teams/{team_id}/keys` | List display prefixes and key metadata for the team. |
 | `PATCH /admin/teams/{team_id}/keys/{key_id}` | Update RPM or active status. Rotation means issuing a new key and disabling the previous key. |
 | `GET /admin/teams/{team_id}/usage` | Current budget configuration, budget balances and paginated attempt accounting. Optional `window_start` chooses a UTC month. Historical usage uses the original month. Budget configuration reflects current team settings. |
-| `POST /admin/teams/{team_id}/usage/{reservation_id}/reconcile` | Resolve an unconfirmed hold. Send `outcome` as `confirmed` with `usage`, or `nonbillable`, plus an `evidence_ref`. A confirmed unpriced reservation may include authoritative `charge_inr`. Conflicting repeated resolutions return 409. |
+| `POST /admin/teams/{team_id}/usage/{reservation_id}/reconcile` | Resolve an unconfirmed hold or record the missing INR charge on a confirmed attempt. Requires an `evidence_ref`. |
 | `GET /admin/traces` | Metadata-only traces by optional `team_id`, `start` and `end`. |
 | `GET /admin/traces/{request_id}` | A single request and its attempts. Optional `team_id` scopes the lookup and returns 404 for a mismatch. |
 | `GET /admin/metrics` | Traffic, p50/p95 latency, errors, fallback, cache hits and ledger-derived spend. Optional `team_id`, `start` and `end` filter counts and breakdowns. |
 
 List endpoints use `limit` up to 100 and `offset` up to 10,000, with `next_offset` when another supported page exists. Trace and metrics ranges default to the last 24 hours and allow a maximum of 31 days. Bounds are inclusive at `start` and exclusive at `end`. Traffic rates divide matching traced requests with the outcome by all matching traced requests. An SSE application error counts even when HTTP status is 200. Empty traffic yields null rates and percentiles. Spend uses ledger entries from attempts created within the range. Monetary values are decimal strings and missing actuals are null.
+
+For a confirmed attempt whose ledger charge is null, send `{"outcome":"confirmed","charge_inr":"0.125","evidence_ref":"invoice:42"}`. Use the authoritative charge for that attempt, including explicit `"0"` if supported by the evidence. Reconciliation preserves the recorded token counts, settlement timestamp and provider outcome. If supplied, `usage` must match all three recorded counts. The charge updates the original UTC budget window. The usage endpoint exposes `evidence_ref` and `reconciled_at`, plus `charge_evidence_ref` and `charge_reconciled_at` when earlier usage reconciliation already has its own evidence.
+
+For an unconfirmed hold, send `outcome: "confirmed"` with authoritative `usage`. Also provide `charge_inr` when the reservation lacks pricing. To release an unconfirmed hold based on evidence of non-billability, use `outcome: "nonbillable"`. Repeating the same reconciliation is idempotent. A legacy usage-only replay returns its original result. Use the usage endpoint to see the current charge. Conflicting resolutions return HTTP 409, while a reservation outside the supplied team returns 404.
 
 An SSE trace records `client_cancelled` when the gateway observes an early disconnect or a failed write. Normal ASGI cleanup after a completed terminal write leaves the request outcome intact. A committed provider error retains its sanitized code. The provider attempt's outcome and accounting can differ from the downstream request outcome.
 

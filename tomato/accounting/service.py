@@ -33,6 +33,13 @@ class AccountingUnavailable(ApiError):
         )
 
 
+class ReconciliationConflict(ApiError):
+    def __init__(self):
+        super().__init__(
+            409, "reconciliation_conflict", "Reconciliation conflicts with the recorded usage."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class Settlement:
     state: str
@@ -207,6 +214,13 @@ class Accounting:
             if exists is None:
                 raise ApiError(404, "reservation_not_found", "Usage reservation not found.")
             row = await self.lock_reservation(session, reservation_id)
+            if row is None:
+                raise ApiError(404, "reservation_not_found", "Usage reservation not found.")
+            if row.state == "confirmed" and row.reserved_inr is None:
+                ledger = await session.get(UsageLedger, row.id)
+                return await self.reconcile_unpriced_charge(
+                    session, row, ledger, usage, evidence_ref, charge_inr
+                )
             state = "confirmed" if usage is not None else "released"
             if charge_inr is not None and (row.reserved_inr is not None or usage is None):
                 raise ApiError(
@@ -214,9 +228,77 @@ class Accounting:
                     "invalid_reconciliation_charge",
                     "An authoritative charge requires usage and an unpriced reservation.",
                 )
+            if (
+                row.state == "unconfirmed"
+                and usage is not None
+                and row.reserved_inr is None
+                and charge_inr is None
+            ):
+                raise ApiError(
+                    400,
+                    "invalid_reconciliation_charge",
+                    "Provide the authoritative INR charge when confirming unpriced usage.",
+                )
             return await self.finalize(
                 session, row, state, usage, "reconciled", evidence_ref, charge_inr
             )
+
+    async def reconcile_unpriced_charge(
+        self,
+        session: AsyncSession,
+        row: UsageReservation,
+        ledger: UsageLedger | None,
+        usage: Usage | None,
+        evidence_ref: str,
+        charge_inr: Decimal | None,
+    ) -> Settlement:
+        if ledger is None or ledger.state != "confirmed":
+            raise AccountingUnavailable()
+        if usage is not None and (
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            usage.total_tokens,
+        ) != (
+            ledger.prompt_tokens,
+            ledger.completion_tokens,
+            ledger.total_tokens,
+        ):
+            raise ReconciliationConflict()
+        if charge_inr is None:
+            if (
+                usage is not None
+                and ledger.evidence_ref == evidence_ref
+                and (ledger.charge_inr is None or ledger.charge_evidence_ref is not None)
+            ):
+                # Replay the original response to a legacy usage-only reconciliation.
+                return Settlement("confirmed", ledger.total_tokens)
+            if usage is not None and ledger.charge_inr is None and ledger.evidence_ref is None:
+                raise ApiError(
+                    400, "invalid_reconciliation_charge", "Provide the authoritative INR charge."
+                )
+            raise ReconciliationConflict()
+        if ledger.charge_inr is not None:
+            if (ledger.charge_evidence_ref or ledger.evidence_ref, ledger.charge_inr) != (
+                evidence_ref,
+                charge_inr,
+            ):
+                raise ReconciliationConflict()
+            return settlement(row, ledger)
+
+        window = await session.get(TeamUsageWindow, (row.team_id, row.window_start))
+        with localcontext() as ctx:
+            ctx.prec = 64
+            window.confirmed_inr += charge_inr
+        window.unpriced_attempts -= 1
+        ledger.charge_inr = charge_inr
+        now = await session.scalar(select(func.clock_timestamp()))
+        if ledger.evidence_ref is None:
+            ledger.evidence_ref = evidence_ref
+            ledger.reconciled_at = now
+        else:
+            ledger.charge_evidence_ref = evidence_ref
+            ledger.charge_reconciled_at = now
+        return settlement(row, ledger)
 
     async def finalize(
         self,
@@ -254,9 +336,7 @@ class Accounting:
                 ledger.total_tokens,
                 ledger.charge_inr,
             ) != (evidence_ref, state, *actual, charge):
-                raise ApiError(
-                    409, "reconciliation_conflict", "Only unresolved usage can be reconciled."
-                )
+                raise ReconciliationConflict()
         if ledger is not None and (ledger.state != "unconfirmed" or state == "unconfirmed"):
             return settlement(row, ledger)
         window = await session.get(TeamUsageWindow, (row.team_id, row.window_start))

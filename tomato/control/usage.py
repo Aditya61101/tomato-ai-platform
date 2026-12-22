@@ -27,11 +27,15 @@ class Reconciliation(BaseModel):
     charge_inr: Decimal | None = Field(default=None, ge=0, max_digits=50, decimal_places=20)
 
     @model_validator(mode="after")
-    def check_usage(self) -> Self:
-        if (self.outcome == "confirmed") != (self.usage is not None):
-            raise ValueError("Confirmed reconciliation requires actual usage.")
-        if self.outcome == "nonbillable" and self.charge_inr is not None:
-            raise ValueError("Non-billable reconciliation does not accept a charge.")
+    def check_evidence(self) -> Self:
+        if self.outcome == "confirmed" and self.usage is None and self.charge_inr is None:
+            raise ValueError(
+                "Confirmed reconciliation requires actual usage or an authoritative charge."
+            )
+        if self.outcome == "nonbillable" and (
+            self.usage is not None or self.charge_inr is not None
+        ):
+            raise ValueError("Non-billable reconciliation does not accept usage or a charge.")
         return self
 
 
@@ -74,8 +78,11 @@ def reservation_payload(row: UsageReservation, entry: UsageLedger | None) -> dic
         "total_tokens": entry.total_tokens if entry else None,
         "charge_inr": amount(entry.charge_inr) if entry else None,
         "outcome": entry.outcome if entry else None,
+        "settled_at": entry.settled_at if entry else None,
         "reconciled_at": entry.reconciled_at if entry else None,
         "evidence_ref": entry.evidence_ref if entry else None,
+        "charge_reconciled_at": entry.charge_reconciled_at if entry else None,
+        "charge_evidence_ref": entry.charge_evidence_ref if entry else None,
         "pricing": {
             "currency": row.currency,
             "input_per_million": amount(row.input_price),

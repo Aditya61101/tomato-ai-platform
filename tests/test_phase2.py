@@ -462,6 +462,192 @@ async def test_unpriced_and_expensive_candidates_do_not_bypass_inr(stack):
         assert not (await usage(admin, team))["attempts"] and called(providers) == 0
 
 
+async def test_confirmed_unpriced_usage_reconciliation_reopens_inr_admission(stack):
+    class ReportedUsage(FakeProvider):
+        async def complete(self, request, route):
+            result = await super().complete(request, route)
+            if route.alias == "primary":
+                result.usage = ACTUAL
+            return result
+
+    unpriced = ROUTES[0] | {"input_per_million": None}
+    async with stack(provider_type=ReportedUsage, provider_routes=[unpriced, ROUTES[1]]) as (
+        _,
+        client,
+        _,
+        admin,
+        providers,
+        _,
+    ):
+        team, _, key = await provision(admin)
+        other, _, _ = await provision(admin)
+        response = await chat(client, key)
+        assert response.status_code == 200 and response.json()["usage"] == ACTUAL.model_dump()
+        initial = await usage(admin, team)
+        (entry,) = initial["attempts"]
+        assert initial["budget_inr"] is None and initial["unpriced_attempts"] == 1
+        assert initial["confirmed_tokens"] == 19 and initial["confirmed_inr"] == "0"
+        assert entry["state"] == "confirmed" and entry["charge_inr"] is None
+
+        assert (
+            await admin.patch(f"/admin/teams/{team}", json={"budget_inr": "1"})
+        ).status_code == 200
+        blocked = await chat(client, key, model="secondary")
+        assert (
+            blocked.status_code == 429
+            and blocked.json()["error"]["code"] == "budget_pricing_unavailable"
+        )
+        assert called(providers) == 1 and (await usage(admin, team))["remaining_inr"] == "0"
+
+        reservation_id = entry["reservation_id"]
+        path = f"/admin/teams/{team}/usage/{reservation_id}/reconcile"
+        charge = "0.12500000000000000001"
+        payload = {
+            "outcome": "confirmed",
+            "evidence_ref": "invoice:openai-42",
+            "charge_inr": charge,
+        }
+        assert (await admin.post(path, json=payload, headers=key)).status_code == 401
+        other_path = f"/admin/teams/{other}/usage/{reservation_id}/reconcile"
+        assert (await admin.post(other_path, json=payload)).status_code == 404
+        mismatched_usage = ACTUAL.model_dump() | {"prompt_tokens": ACTUAL.prompt_tokens + 1}
+        assert (
+            await admin.post(path, json=payload | {"usage": mismatched_usage})
+        ).status_code == 409
+        assert await usage(admin, team) == initial | {"budget_inr": "1", "remaining_inr": "0"}
+
+        resolutions = await asyncio.gather(*(admin.post(path, json=payload) for _ in range(4)))
+        assert all(item.status_code == 200 for item in resolutions)
+        assert all(item.json() == resolutions[0].json() for item in resolutions)
+        assert resolutions[0].json()["charge_inr"] == charge
+
+        confirmed = await usage(admin, team)
+        assert confirmed["unpriced_attempts"] == 0 and confirmed["confirmed_tokens"] == 19
+        assert confirmed["confirmed_inr"] == charge
+        assert confirmed["remaining_inr"] == "0.87499999999999999999"
+        (settled,) = confirmed["attempts"]
+        assert {field: settled[field] for field in ACTUAL.model_dump()} == ACTUAL.model_dump()
+        assert settled["outcome"] == entry["outcome"] == "success"
+        assert settled["settled_at"] == entry["settled_at"] and settled["reconciled_at"] is not None
+        assert (
+            settled["evidence_ref"] == payload["evidence_ref"] and settled["charge_inr"] == charge
+        )
+        for conflict in (
+            payload | {"charge_inr": "0.126"},
+            payload | {"evidence_ref": "different-invoice"},
+            {"outcome": "nonbillable", "evidence_ref": payload["evidence_ref"]},
+        ):
+            rejected = await admin.post(path, json=conflict)
+            assert rejected.status_code == 409
+            assert rejected.json()["error"]["code"] == "reconciliation_conflict"
+        assert (await admin.post(path, json=payload)).json() == resolutions[0].json()
+        assert await usage(admin, team) == confirmed
+
+        resumed = await chat(client, key, model="secondary")
+        assert resumed.status_code == 200 and resumed.headers["x-tomato-provider"] == "gemini"
+        final = await usage(admin, team)
+        assert final["confirmed_tokens"] == 32 and final["unpriced_attempts"] == 0
+        assert Decimal(final["confirmed_inr"]) > Decimal(charge) and called(providers) == 2
+
+
+async def test_unpriced_hold_requires_actual_usage_and_charge_to_confirm(stack):
+    class MissingUsage(FakeProvider):
+        async def complete(self, request, route):
+            result = await super().complete(request, route)
+            result.usage = None
+            return result
+
+    unpriced = ROUTES[0] | {"input_per_million": None}
+    async with stack(provider_type=MissingUsage, provider_routes=[unpriced]) as (
+        _,
+        client,
+        _,
+        admin,
+        _,
+        _,
+    ):
+        team, _, key = await provision(admin)
+        assert (await chat(client, key)).status_code == 200
+        initial = await usage(admin, team)
+        (entry,) = initial["attempts"]
+        assert entry["state"] == "unconfirmed" and initial["unpriced_attempts"] == 1
+        path = f"/admin/teams/{team}/usage/{entry['reservation_id']}/reconcile"
+        payload = {"outcome": "confirmed", "evidence_ref": "invoice:zero"}
+        actual = {"usage": ACTUAL.model_dump()}
+
+        for unresolved in (payload | actual, payload | {"charge_inr": "0"}):
+            response = await admin.post(path, json=unresolved)
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == "invalid_reconciliation_charge"
+            assert await usage(admin, team) == initial
+
+        resolved = await admin.post(path, json=payload | actual | {"charge_inr": "0"})
+        assert resolved.status_code == 200 and resolved.json()["charge_inr"] == "0"
+        final = await usage(admin, team)
+        assert final["confirmed_tokens"] == 19 and final["unconfirmed_tokens"] == 0
+        assert final["unpriced_attempts"] == 0 and final["confirmed_inr"] == "0"
+
+
+async def test_charge_reconciliation_preserves_legacy_evidence_and_original_window(stack):
+    unpriced = ROUTES[0] | {"input_per_million": None}
+    async with stack(provider_routes=[unpriced]) as (app, client, _, admin, _, _):
+        team, _, key = await provision(admin)
+        response = await chat(client, key)
+        assert response.status_code == 200
+        (entry,) = (await usage(admin, team))["attempts"]
+        identifier = UUID(entry["reservation_id"])
+        legacy_evidence = "usage-export:42"
+        async with app.state.resources.sessions.begin() as session:
+            row = await session.get(UsageReservation, identifier)
+            ledger = await session.get(UsageLedger, identifier)
+            current = await session.get(TeamUsageWindow, (row.team_id, row.window_start))
+            previous = (row.window_start - timedelta(days=1)).replace(day=1)
+            session.add(
+                TeamUsageWindow(
+                    team_id=row.team_id,
+                    window_start=previous,
+                    confirmed_tokens=current.confirmed_tokens,
+                    unpriced_attempts=1,
+                )
+            )
+            await session.flush()
+            row.window_start = previous
+            current.confirmed_tokens = current.unpriced_attempts = 0
+            # Phase 2 previously allowed reconciliation with token evidence alone.
+            ledger.outcome = "reconciled"
+            ledger.evidence_ref = legacy_evidence
+            ledger.reconciled_at = ledger.settled_at
+
+        (legacy,) = (await usage(admin, team, window_start=previous.isoformat()))["attempts"]
+        path = f"/admin/teams/{team}/usage/{identifier}/reconcile"
+        payload = {"outcome": "confirmed", "charge_inr": "0.125", "evidence_ref": "invoice:42"}
+        first = await admin.post(path, json=payload)
+        assert first.status_code == 200 and first.json()["charge_inr"] == "0.125"
+        assert (await admin.post(path, json=payload)).json() == first.json()
+
+        legacy_replay = await admin.post(
+            path,
+            json={
+                "outcome": "confirmed",
+                "evidence_ref": legacy_evidence,
+                "usage": response.json()["usage"],
+            },
+        )
+        assert legacy_replay.status_code == 200 and legacy_replay.json()["charge_inr"] is None
+        original = await usage(admin, team, window_start=previous.isoformat())
+        assert original["confirmed_tokens"] == 13 and original["confirmed_inr"] == "0.125"
+        assert original["unpriced_attempts"] == 0
+        (settled,) = original["attempts"]
+        assert settled["settled_at"] == legacy["settled_at"]
+        assert settled["reconciled_at"] == legacy["reconciled_at"]
+        assert settled["evidence_ref"] == legacy_evidence
+        assert settled["charge_evidence_ref"] == payload["evidence_ref"]
+        assert settled["charge_reconciled_at"] is not None
+        current = await usage(admin, team)
+        assert current["confirmed_tokens"] == 0 and current["confirmed_inr"] == "0"
+        assert current["unpriced_attempts"] == 0 and not current["attempts"]
+
+
 async def test_usage_captured_after_retry_without_second_rpm_admission(stack):
     class FailedWithUsage(FakeProvider):
         async def complete(self, request, route):

@@ -137,6 +137,8 @@ class UsageLedger(Base):
     settled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     evidence_ref: Mapped[str | None] = mapped_column(String(120))
+    charge_reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    charge_evidence_ref: Mapped[str | None] = mapped_column(String(120))
 
 
 class Trace(Base):
