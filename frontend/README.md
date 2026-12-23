@@ -30,17 +30,16 @@ Tests intercept /admin and /refund with synthetic responses and exercise desktop
 
 ## Hosting
 
-Serve dist/ over HTTPS and route /admin/** to the control service on the same origin before any SPA fallback. Disable caching for admin responses. The development proxy is not part of the static build. This is a privileged console. Use separate restricted access for a public demo. No backend changes or deployment are included here.
+Serve dist/ over HTTPS and route /admin/** to the control service on the same origin before any SPA fallback. Disable caching for admin responses. The development proxy is not part of the static build. The admin area is privileged. Use separate restricted access for a public demo. The customer demo requires the separate Phase 5B backend.
 
-## Phase 5B · Refund agent
+## Phase 5B · Customer support
 
-Use a backend checkout with Phase 5A migrations applied and the refund profile running. The frontend can run from a separate worktree. Start the Vite server as above. For a static deployment, route /refund/** to the refund service before SPA fallback, forward Authorization, disable response caching and allow at least 105 seconds for chat. Vite targets 127.0.0.1:8002 locally.
+With Phase 5A migrations applied and Phase 5B backend code checked out, set REFUND_DEMO_ENABLED=true in the backend .env and run `docker compose --profile refund up -d --build`. Keep all five refund settings server-side. Start Vite as above.
 
-1. Sign in as an operator and open Refund agent. Enter the value of REFUND_ASHA_TOKEN or REFUND_KABIR_TOKEN from the backend environment. The server chooses the customer from the bearer token. The team filter does not apply here.
-2. Choose an order. A suggestion fills the composer. Sending a message can incur provider charges. Expand the tool summary and select a trace to inspect its gateway record. If publication is pending, close and reopen it after a few seconds.
-3. For a fresh eligible order, report a missing item. Check that the proposal remains pending until you explicitly confirm or decline. These actions persist mock state. Human review and rejection are determined by the service. Refresh orders to reconcile a timeout before retrying.
-4. Switch customer to clear the token and conversations. Leaving the tab also discards local history. The latest 30 exchanges per order stay in component memory during the session. The server enforces ownership, offer validity and conversation expiry.
+- Open http://127.0.0.1:8080/refund directly in an incognito window. No admin login is required. Select Asha or Kabir to start a fresh 30-minute demo. The bearer and last 30 exchanges per order live in memory. Switching customer or reloading discards them. Existing tokens expire server-side.
+- Select an order, fill a suggestion and send it. Chat uses the team's gateway budget. Only the explicit confirmation button completes a mock refund. Refresh orders after an uncertain response. Asha has eligible, review and expired-window examples. Kabir has one eligible order.
+- Open /admin or / for the operator sign-in. The Refund agent link opens the customer page separately. Inspect gateway activity in Traces using the refund team filter. Customers see no tool or trace controls.
 
-Keep customer tokens separate from the admin credential. Never enter a gateway team key in this screen. This operator workflow requires privileged sign-in and is unsuitable for anonymous access.
+For static hosting, serve the SPA at /refund, /refund/, /admin and /. Proxy /refund/demo/session, /refund/orders, /refund/chat, /refund/confirm and /refund/decline to the refund service (local port 8002). Proxy admin API subpaths to the control service. Preserve Authorization, disable API response caching and allow 105 seconds for chat. Protect the admin API and rate-limit public demo traffic. Vite proxies are development-only.
 
-Verification during implementation covered a strict TypeScript production build and a temporary component harness with simulated hooks and HTTP responses for both decisions, conversation ID reuse and switching customers. Browser execution was blocked by missing Chromium. Run npm test with Chromium installed to verify the 390px and 1440px flows, trace dialog and existing console regressions. Live frontend verification remains pending.
+Verification passed the production build and five Chromium tests including desktop and mobile confirmation/decline, customer switching, conversation continuity and absence of admin requests. An additional browser smoke test used Vite, FastAPI, PostgreSQL and a mocked gateway at 390px and 1440px. No paid provider calls were made.

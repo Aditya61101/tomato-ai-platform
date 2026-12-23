@@ -38,7 +38,6 @@ const views = [
   ["Prompts", FileText],
   ["Datasets", Database],
   ["Evaluations", FlaskConical],
-  ["Refund agent", Headset],
 ] as const;
 function Logo() {
   return (
@@ -113,6 +112,15 @@ function Console({ logout }: { logout: () => void }) {
               </button>
             </div>
           ))}
+          <a
+            href="/refund"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-3 p-3 rounded-lg hover:bg-white/10"
+          >
+            <Headset size={18} />
+            Refund agent ↗
+          </a>
         </nav>
         <div className="mt-auto flex gap-3 items-center border-t border-white/15 pt-5">
           <ShieldCheck size={22} />
@@ -135,7 +143,7 @@ function Console({ logout }: { logout: () => void }) {
             AI gateway <span className="mx-2 text-stone-300">/</span>{" "}
             <b>{views[tab][0]}</b>
           </span>
-          {tab !== 6 && <>
+
           <select
             aria-label="Team scope"
             className="ml-auto"
@@ -157,7 +165,6 @@ function Console({ logout }: { logout: () => void }) {
           >
             <RefreshCw className={busy ? "animate-spin" : ""} />
           </Button>
-          </>}
         </header>
         <main key={tab + ":" + id}>
           <div className="flex items-center gap-3 justify-between flex-wrap">
@@ -169,8 +176,8 @@ function Console({ logout }: { logout: () => void }) {
               </span>
             )}
           </div>
-          {tab === 6 ? <Refund /> : <State q={q} />}
-          {tab !== 6 && q.data &&
+          <State q={q} />
+          {q.data &&
             (tab === 0 ? (
               <Overview teams={teams} id={id} more={() => go(1)} />
             ) : tab === 1 ? (
@@ -276,4 +283,6 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  /^\/refund\/?$/.test(location.pathname) ? <Refund /> : <App />,
+);
