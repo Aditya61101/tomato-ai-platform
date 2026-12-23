@@ -4,7 +4,7 @@ React, strict TypeScript, Vite, Tailwind CSS, shadcn/ui (New York Button and Dia
 
 ## Local setup
 
-Start the Phase 4 control service on 127.0.0.1:8001 with migrations applied. Use Node 22.12+ or 24 and run these commands from the repository root.
+Start the integrated control service on 127.0.0.1:8001 with migrations applied. Use Node 22.12+ or 24 and run these commands from the repository root.
 
     cd frontend
     npm ci
@@ -26,15 +26,15 @@ Evaluations requires a running worker, gateway, active team key, labelled snapsh
     npx playwright install chromium
     npm test
 
-Tests intercept /admin and /refund with synthetic responses and exercise desktop and mobile navigation, policy changes and payment confirmation without provider calls. Set CHROMIUM_PATH to use a compatible installed executable. Stop any existing dev server on port 8080 before running tests.
+Tests intercept /admin and /refund with synthetic responses and exercise desktop and mobile navigation, policy changes and payment confirmation without provider calls. Set `CHROMIUM_PATH` to use a compatible installed executable. Set `PLAYWRIGHT_PORT` to a free port when the local dev server is already using 8080.
 
 ## Hosting
 
-Serve dist/ over HTTPS and route /admin/** to the control service on the same origin before any SPA fallback. Disable caching for admin responses. The development proxy is not part of the static build. The admin area is privileged. Use separate restricted access for a public demo. The customer demo requires the separate Phase 5B backend.
+Use the [release topology](../README.md#run-the-applications-behind-one-origin) to serve the built apps and proxy their APIs on one origin. The outer TLS ingress must preserve authorization and restrict operator access. Vite's local proxy is for development.
 
 ## Phase 5B · Customer support
 
-With Phase 5A migrations applied and Phase 5B backend code checked out, set REFUND_DEMO_ENABLED=true in the backend .env and run `docker compose --profile refund up -d --build`. Keep all five refund settings server-side. Start Vite as above.
+Apply the integrated Alembic migrations, set `REFUND_DEMO_ENABLED=true` in the backend `.env` and run `docker compose --profile refund up -d --build`. Keep the refund team key and both legacy customer tokens server-side. Start Vite as above.
 
 - Open http://127.0.0.1:8080/refund directly in an incognito window. No admin login is required. Select Asha or Kabir to start a fresh 30-minute demo. The bearer and last 30 exchanges per order live in memory. Switching customer or reloading discards them. Existing tokens expire server-side.
 - Select an order, fill a suggestion and send it with Enter or the send button. Shift+Enter inserts a newline. The message appears immediately and the composer clears while support checks the order. You can draft another message during that check, with sending disabled until it completes. Chat uses the team's gateway budget. Only the explicit confirmation button completes a mock refund. Refresh orders after an uncertain response. Asha has eligible, review and expired-window examples. Kabir has one eligible order.

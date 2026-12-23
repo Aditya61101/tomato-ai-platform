@@ -47,7 +47,7 @@ Synthetic claims record their report time at seeding. A verified item reported w
 
 Five policy cases and one ASGI integration workflow passed with a temporary PostgreSQL 16.2 instance and HTTPX MockTransport. The isolated harness exercised migration 0008 up/down/up, compared the new table with ORM metadata, and validated mock requests with ChatRequest. It covered ownership, signed-metadata passthrough using a synthetic marker, malformed action order, scope refusal, rate limits, bounded looping, expiry, concurrent confirmation and restart-safe seeding. The harness used Python 3.13.5 and a separate dependency environment. Run the complete locked suite with isolated PostgreSQL and Redis before merging.
 
-Live routing, provider-specific tool behavior and trace persistence still require verification. No paid calls were made. The English keyword scope check is intentionally narrow. Conversations carry persisted order state across turns, without free-form chat history. Demo customers share one team and are unsuitable for public production use. The agent stores no raw chat text. The model selects tools and the server renders the outcome. Tickets are local simulated records. Customer UI is a separate change.
+The focused harness used a simulated gateway. The English keyword scope check is intentionally narrow. Conversations carry persisted order state across turns, without free-form chat history. The agent stores no raw chat text. The model selects tools and the server renders the outcome. Tickets are local simulated records. The separate customer app and temporary sessions are covered in [Phase 5B](PHASE_5B_REPORT.md).
 
 ## Conversation refinement · 0009_refund_memory
 
@@ -66,4 +66,8 @@ Invoke-RestMethod "$base/refund/decline" -Method Post -Headers $headers -Content
 
 The contextual scope check combines English patterns and model-selected response intents. Customer-facing messages are grounded templates. Tool activity includes safe local timings and gateway request IDs. See the [API contracts](../API_CONTRACTS.md) for status codes and the [architecture](../../ARCHITECTURE.md) for lease recovery. Downgrading 0009 discards conversation memory and returns declined records to open.
 
-Seven focused tests passed with PostgreSQL 16.2, Python 3.13.5 and mocked HTTPX gateway responses. The temporary harness ran 0008 followed by 0009 upgrade, downgrade and upgrade, and checked refund table metadata. Tests covered concurrent turns, late results after decline, replacement offers, bounded summaries, opaque tool metadata, status and amount follow-ups, scope refusal, ownership, conversation expiry and stale references. Full locked suite, Docker rollout and live provider behavior remain unverified.
+Seven focused tests passed with PostgreSQL 16.2, Python 3.13.5 and mocked HTTPX gateway responses. The temporary harness ran 0008 followed by 0009 upgrade, downgrade and upgrade, and checked refund table metadata. Tests covered concurrent turns, late results after decline, replacement offers, bounded summaries, opaque tool metadata, status and amount follow-ups, scope refusal, ownership, conversation expiry and stale references.
+
+## Operator verification
+
+The complete Phase 5A non-live suite passed **261 tests** with PostgreSQL/pgvector and Redis. Separately, the operator independently verified the live refund workflow. **Eight checks passed** with **13 Gemini gateway requests**, **5,505 confirmed tokens** and **₹0.1626305 confirmed usage**. The integrated release verification is recorded in [Phase 6A](PHASE_6A_REPORT.md).

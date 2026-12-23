@@ -8,6 +8,10 @@
 | 3 Guardrails and cache | Nested redaction, blocked topics, schema validation and one repair. Azure OpenAI embeddings with tenant-safe semantic cache, configurable threshold and TTL. | [Phase 3 implementation and verification](reports/PHASE_3_REPORT.md). |
 | 4 Turn 1 Registry and datasets | Immutable prompt versions and bounded variables, atomic promotion and rollback, gateway invocation, immutable dataset snapshots and synthetic refund fixtures. | Service-boundary tests, migration integrity and [local verification](reports/PHASE_4_REPORT.md). |
 | 4 Turn 2 Evaluation | Redis Streams jobs, scoring and two-version, two-model comparisons on accuracy, latency and cost. | Repeatable runs referencing immutable inputs, idempotent delivery and reconciled usage. |
-| 5 Applications and performance | Refund agent with mock orders, admin and observability dashboard, Compute Engine and Firebase deployment. | End-to-end refund cases, request and attempt trace visibility, p50/p95 and error/spend reporting, and repeatable 50-stream p95 overhead measurement below 50 ms. |
+| 5A Refund service | Gateway-only refund agent, customer-scoped mock tools and explicit decisions. | [Backend and operator live verification](reports/PHASE_5A_REPORT.md) |
+| 5B Applications | Admin and observability console, customer refund UI and isolated temporary sessions. | [Browser, backend and operator evidence](reports/PHASE_5B_REPORT.md) |
+| 6A Release integration | Integrate both feature branches, run regressions and prepare the release topology. | [Release report](reports/PHASE_6A_REPORT.md) |
+| 6B Deployment | Public demo, restricted operator and evaluator access, live link. | External runtime and incognito verification. |
+| 6C Performance | Reproducible 50-stream benchmark with baseline. | Measured p95 gateway overhead excluding upstream time, against the 50 ms target. |
 
 Shadow evaluation, A/B metrics, read-only MCP analytics and Hindi PII detection follow when the underlying controls and evidence are available. Reuse the stable public and evaluator contracts across phases.

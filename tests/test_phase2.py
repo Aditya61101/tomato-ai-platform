@@ -759,16 +759,18 @@ async def test_cancelled_attempt_holds_and_settlement_failure_stops_retries(stac
         async def complete(self, request, route):
             self.requests.append((request, route))
             started.set()
-            await asyncio.sleep(10)
+            await asyncio.Future()
 
     async with stack(provider_type=Waiting) as (_, client, _, admin, providers, _):
         team, _, key = await provision(admin)
         pending = asyncio.create_task(chat(client, key))
-        async with asyncio.timeout(2):
-            await started.wait()
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
+        try:
+            async with asyncio.timeout(8):
+                await started.wait()
+        finally:
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
         assert (await usage(admin, team))["attempts"][0]["state"] == "unconfirmed"
         assert called(providers) == 1
 

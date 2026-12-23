@@ -1,13 +1,19 @@
 # Tomato AI Platform architecture
 
-Tomato is an internal multi-provider gateway for 40 teams. This document describes the system through Phase 3. The [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md) and [ADRs](docs/adr/) describe implementation details.
+Tomato is an internal multi-provider gateway for 40 teams. The [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md) and [ADRs](docs/adr/) describe implementation details.
 
 ## Implemented systems
 
 ```mermaid
 flowchart LR
-    Client[API clients] --> Gateway[Gateway data plane]
-    Admin[Platform operators] --> Control[Control plane]
+    Client[API clients] --> Edge[Same-origin release proxy]
+    Admin[Operator console] --> Edge
+    Customer[Customer refund app] --> Edge
+    Edge --> Gateway[Gateway data plane]
+    Edge --> Control[Control plane]
+    Edge --> Refund[Refund service and mock tools]
+    Refund -->|team key| Gateway
+    Refund -->|scoped orders and decisions| PG
     Gateway --> Adapters[Async provider adapters]
     Adapters --> Azure[Azure OpenAI generation and embeddings]
     Adapters --> Gemini[Gemini generation]
@@ -26,7 +32,9 @@ flowchart LR
 
 The control plane accepts a separate admin credential. Chat keys are tenant-scoped and their digests are stored in PostgreSQL. Each gateway replica reads the team's current policy with authentication and maintains its own asynchronous database pool and outbound clients. Neither the control plane nor the gateway runs application-owned tools.
 
-The control plane manages team-scoped prompt versions, promotions and immutable evaluation snapshots. A separate evaluation worker uses PostgreSQL leases and a dedicated Redis Stream to execute durable evaluation cells through the gateway. It scores deterministic results in memory and projects financial metrics from the ledger. The reference refund agent, admin and observability UI, and deployment are planned for Phase 5. The refund agent will own the mock orders and refund tools and call the gateway for all generation.
+The admin console calls the control plane for teams, keys, policy management, prompts, datasets, evaluations and observability. The separate refund app exchanges a persona choice for a short-lived customer bearer and uses it for that session's orders. The refund service executes mock tools and calls the gateway for all generation. Model output can propose a quote. A separate customer request confirms or declines it.
+
+The control plane manages team-scoped prompt versions, promotions and immutable evaluation snapshots. A separate evaluation worker uses PostgreSQL leases and a dedicated Redis Stream to execute durable evaluation cells through the gateway. It scores deterministic results in memory and projects financial metrics from the ledger.
 
 ```mermaid
 flowchart LR
@@ -104,6 +112,7 @@ Native text and tool SSE can start before provider settlement. On a committed fa
 | `semantic_cache_entries` | Team FK, compatibility and exact fingerprints, intent anchors, vector and dimensions, expiry and vetted answer provenance. |
 | `prompts`, `prompt_versions`, `prompt_promotions` | Team-scoped identifier, immutable numbered messages and variables, same-prompt production pointer, and promotion history. |
 | `evaluation_datasets`, `dataset_snapshots`, `dataset_cases` | Team-scoped dataset identity, immutable numbered snapshots and ordered labelled cases. |
+| `evaluation_runs`, `evaluation_cells` | Immutable evaluation inputs, per-cell execution leases, gateway request IDs and score evidence. |
 
 Evaluation runs freeze a prompt/dataset selection, gateway route identity and parameters. Cells uniquely combine a run, prompt version, model alias and case. A gateway-accepted dispatch cannot be reclaimed as queued even if its worker disappears. The refund service owns mock orders and refund state. [Durable evaluation ADR](docs/adr/0007-durable-evaluations.md)
 
@@ -120,6 +129,7 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 | Immutable prompt registry | A short parent-row lock serializes version allocation and promotion. Every registered invocation reads the version once, so changes take effect without a rollout. Exact and semantic cache comparisons include the prompt and version UUIDs. Template syntax bounds substitution work. Natural-language prompt injection remains a separate concern. |
 | Structured response buffering | Validation and one budgeted repair finish before structured SSE starts. This improves downstream correctness at the cost of first-content latency. Text and tool streams use incremental forwarding. The bounded JSON Schema subset and no-network resolver cap validation work. |
 | Local Compose | A reproducible development topology, with one instance of each infrastructure service. Production requires private networking, TLS, a secret store and public ingress safeguards. |
+| Same-origin release proxy | Routes admin and refund APIs before serving the browser entry points. Gateway SSE remains unbuffered. Demo issuance and chat have separate per-client and per-proxy limits. These controls complement the shared refund team's durable spend ceiling. PostgreSQL and Redis retain named volumes and have no published ports in the release topology. |
 
 ## Walkthrough
 
@@ -130,7 +140,7 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 
 ## Refund reference service
 
-A dedicated FastAPI process on host port 8002 serves one team with two synthetic customer identities. It receives a team key, never provider keys. A request selects one owned order. A bounded loop calls the gateway, executes argument-free tools locally and replays tool-call metadata. Each turn returns the server-issued gateway request IDs for administrator trace lookup. Model prose is discarded to keep customer-facing claims grounded in persisted state.
+A dedicated FastAPI process serves one gateway team. The service receives a team key and uses the gateway for provider access. It supports two legacy synthetic customers and opt-in temporary customer identities with isolated copies of the persona's orders. A request selects one owned order. A bounded loop calls the gateway, executes argument-free tools locally and replays tool-call metadata. Each turn returns the server-issued gateway request IDs for administrator trace lookup. Model prose is discarded to keep customer-facing claims grounded in persisted state.
 
 The PostgreSQL refund_orders row holds one synthetic item, evidence, report time, quote, resolution reference and state. One reference serves as either a mock ticket or an offer that becomes a receipt. This deliberately limits the demo to one missing-item claim per order. Row locks serialize writes. The model cannot confirm, select another customer, or set a price. No database transaction spans a gateway call. The mock ledger has no external payment side effects or human ticket delivery.
 

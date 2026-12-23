@@ -1,10 +1,10 @@
 # Tomato AI Platform
 
-Tomato is an internal multi-provider LLM gateway for 40 product teams. It provides one OpenAI-compatible chat endpoint and a separate control plane for teams, keys, policies and usage. The refund-resolution agent is the mandatory reference application and is planned for Phase 5.
+Tomato is an internal multi-provider LLM gateway for 40 product teams. It provides an OpenAI-compatible chat endpoint, a control plane and admin console, and a customer-facing refund demo that uses the gateway for every model call.
 
 [Architecture](ARCHITECTURE.md) · [API contracts](docs/API_CONTRACTS.md) · [Data model](docs/DATA_MODEL.md) · [ADRs](docs/adr/) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Acceptance criteria](docs/ACCEPTANCE_CRITERIA.md) · [AI usage log](docs/AI_USAGE_LOG.md)
 
-Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phase 1](docs/reports/PHASE_1_REPORT.md), [Phase 2](docs/reports/PHASE_2_REPORT.md), [Phase 3](docs/reports/PHASE_3_REPORT.md) and [Phase 4](docs/reports/PHASE_4_REPORT.md).
+Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phase 1](docs/reports/PHASE_1_REPORT.md), [Phase 2](docs/reports/PHASE_2_REPORT.md), [Phase 3](docs/reports/PHASE_3_REPORT.md), [Phase 4](docs/reports/PHASE_4_REPORT.md), [Phase 5A](docs/reports/PHASE_5A_REPORT.md), [Phase 5B](docs/reports/PHASE_5B_REPORT.md) and [Phase 6A](docs/reports/PHASE_6A_REPORT.md).
 
 ## Feature status
 
@@ -16,10 +16,10 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | M4 Semantic cache | Exact-first and pgvector cache with tenant isolation, TTL, threshold, anchor checks and hit-rate metrics. Deterministic tests on real local stores and operator Azure calibration. | Independent review. |
 | M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
 | M6 Prompt registry and evaluations | Team-scoped prompts, immutable versions and datasets, promotion, background evaluations and verified live Azure OpenAI and Gemini comparisons. | Final evaluator walkthrough. |
-| M7 Observability | Async request and attempt traces, latencies, errors and ledger-derived spend APIs. Real local stores and loopback SSE tests. | Phase 5 dashboard and deployment verification. |
-| M8 Reference refund agent | Contextual chat, tool timeline, confirmation and decline implemented. Live check pending. | [Service and demonstration](docs/reports/PHASE_5A_REPORT.md) |
-| G1 Admin UI | Planned. | Phase 5 UI and mobile checks. |
-| G2 Load test | Pending. | Run the reproducible 50-stream benchmark and publish measured p95 gateway overhead. |
+| M7 Observability | The dashboard shows request and attempt traces, p50/p95 latency, errors and ledger-derived spend. Backend trace tests use real stores. Browser tests mock the APIs. | Verify the deployed dashboard in Phase 6B. |
+| M8 Reference refund agent | The agent runs six named mock-order tools and sends all model calls through the gateway. Eight operator live checks passed using Gemini. | Verify the deployed demo in Phase 6B. |
+| G1 Admin UI | The console manages teams, keys, budgets, policies, prompts, datasets and evaluations. Playwright covers desktop and mobile workflows with mocked APIs. | Verify operator access in Phase 6B. |
+| G2 Load test | Pending Phase 6C. | Run the reproducible 50-stream benchmark and publish measured p95 gateway overhead. |
 | G3 Shadow traffic | Pending. | Later work. |
 
 Optional bonuses for MCP analytics, A/B routing and Hindi PII detection remain pending.
@@ -33,7 +33,9 @@ Optional bonuses for MCP analytics, A/B routing and Hindi PII detection remain p
 | `GET /api/eval/providers` | Returns exactly `{"providers":[...]}` with sorted, enabled generation provider IDs. |
 | `X-Tomato-Chaos: fail-provider=<name>` | Excludes that provider for one request when evaluator hooks are enabled. |
 
-`ENABLE_EVAL_HOOKS=true` enables the evaluator endpoints on trusted local or isolated evaluator networks. The [API contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts) define the full requests and responses. Live demo access and evaluator credentials are pending Phase 5. The demo will use deliberately provisioned, restricted access with bounded budgets, RPM limits and minimal privileges. Admin credentials stay server-side.
+`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. It can issue independent teams without an INR cap. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
+
+The local customer demo is at `/refund`. When `REFUND_DEMO_ENABLED=true`, select Asha or Kabir to create fresh synthetic orders and a temporary customer session. Review the amount and use the separate confirmation or decline control. The operator console at `/admin` requires the administrator token. The public link and external access checks are scheduled for Phase 6B. [Customer demo verification](docs/reports/PHASE_5B_REPORT.md)
 
 ## Registered prompts
 
@@ -137,6 +139,20 @@ uv run --locked uvicorn tomato.control.app:create_app --factory --port 8001 --re
 ```
 
 Run `uv run --locked python -m tomato.observability.worker` in another terminal when developing the worker directly. Otherwise, keep the Compose worker running.
+
+### Run the applications behind one origin
+
+The release override uses Compose `!reset` and was verified with Compose 2.40.3. In the release project's private environment file, configure the database, gateway and control credentials, a distinct `EVALUATION_TOKEN`, and the refund settings. Give the refund team low INR and token budgets and a low key RPM before enabling temporary sessions. For a new deployment, start the base stack and provision the team and key through the loopback control service first. Use the same Compose project name for both configurations so the release topology retains the provisioned database and Redis volumes.
+
+```sh
+docker compose -p tomato-release -f compose.yaml -f deploy/compose.release.yaml build gateway edge
+docker compose -p tomato-release -f compose.yaml -f deploy/compose.release.yaml run --rm migrate
+docker compose -p tomato-release -f compose.yaml -f deploy/compose.release.yaml up -d --wait --no-build
+```
+
+Open [the customer app](http://127.0.0.1:8088/refund) or [the operator console](http://127.0.0.1:8088/admin). The release override publishes only the loopback edge. It forwards browser API calls and streams gateway SSE on the same origin. Use a TLS ingress for Phase 6B, preserve streaming and `Authorization`, isolate evaluator provisioning, and restrict operator access. [Release findings and deployment checks](docs/reports/PHASE_6A_REPORT.md)
+
+For frontend development with a running backend, use Node 22.12+ or 24 and run `npm ci` and `npm run dev` under `frontend/`. Use `npm run build`, `npx playwright install chromium` and `npm test` for the browser suite. [Frontend setup](frontend/README.md)
 
 ### Create a team and test chat
 

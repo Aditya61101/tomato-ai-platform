@@ -1,9 +1,15 @@
 .git
 .env
 .env.*
+**/.env
+**/.env.*
 .venv
 .uv-cache
 **/__pycache__
 .pytest_cache
 .ruff_cache
 *.log
+frontend/node_modules
+frontend/dist
+frontend/playwright-report
+frontend/test-results

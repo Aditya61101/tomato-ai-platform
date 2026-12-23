@@ -301,6 +301,8 @@ async def test_demo_isolation(database):
             assert res.headers["cache-control"] == "no-store"
             return res.json()["token"]
 
+        legacy_auth = {"Authorization": "Bearer " + "a" * 32}
+        legacy_orders = (await client.get("/refund/orders", headers=legacy_auth)).json()
         one, two = await asyncio.gather(start("asha"), start("asha"))
         assert one != two
         owner = identity(one)
@@ -316,9 +318,9 @@ async def test_demo_isolation(database):
         assert (await client.post("/refund/chat", json=body)).status_code == 404
         client.headers["Authorization"] = "Bearer " + one
         assert (await client.post("/refund/confirm", json=payload)).json()["state"] == "refunded"
-        for token in [two, "a" * 32]:
-            client.headers["Authorization"] = "Bearer " + token
-            assert (await client.get("/refund/orders")).json()[0]["state"] == "open"
+        client.headers["Authorization"] = "Bearer " + two
+        assert (await client.get("/refund/orders")).json()[0]["state"] == "open"
+        assert (await client.get("/refund/orders", headers=legacy_auth)).json() == legacy_orders
         client.headers["Authorization"] = "Bearer " + await start("kabir")
         assert (await client.post("/refund/confirm", json=payload)).status_code == 404
         async with sessions.begin() as db:

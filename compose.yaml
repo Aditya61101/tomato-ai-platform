@@ -1,6 +1,6 @@
 x-backend: &backend
   build: .
-  image: tomato-platform:phase0
+  image: ${TOMATO_BACKEND_IMAGE:-tomato-platform:phase0}
   init: true
 
 x-database-url: &database-url "postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/tomato"
@@ -146,10 +146,11 @@ services:
     depends_on: *dependencies
     healthcheck:
       test: ["CMD", "python", "-m", "tomato.observability.worker", "--check"]
-      interval: 5s
-      timeout: 4s
+      # Include interpreter startup and imports in this deadline. The probe bounds its I/O.
+      interval: 10s
+      timeout: 20s
       retries: 12
-      start_period: 5s
+      start_period: 10s
 
   refund-agent:
     <<: *backend
@@ -191,9 +192,9 @@ services:
     healthcheck:
       test: ["CMD", "python", "-m", "tomato.evaluation_worker", "--check"]
       interval: 10s
-      timeout: 10s
+      timeout: 20s
       retries: 8
-      start_period: 5s
+      start_period: 10s
 
 volumes:
   postgres-data:

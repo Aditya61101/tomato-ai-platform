@@ -93,7 +93,7 @@ gitleaks dir --redact=100 .
 
 ### Known limitations and pending work
 
-The real Azure calibration covers the tested deployment, dimensions and labelled pairs. Recalibrate when changing the embedding deployment or vector dimensions. If the model behind a deployment changes while its identity stays constant, cached entries may remain until expiry. Schema acceptance depends on the generation deployment. Pattern-based PII and phrase matching have limited format and context coverage. PostgreSQL exact cosine work scales with the number of in-scope cache entries. G2 benchmarking, M6, the M7 dashboard, M8, public deployment and final reviewer checks remain pending. [Submission checklist](../ACCEPTANCE_CRITERIA.md#final-submission-checklist)
+The real Azure calibration covers the tested deployment, dimensions and labelled pairs. Recalibrate when changing the embedding deployment or vector dimensions. If the model behind a deployment changes while its identity stays constant, cached entries may remain until expiry. Schema acceptance depends on the generation deployment. Pattern-based PII and phrase matching have limited format and context coverage. PostgreSQL exact cosine work scales with the number of in-scope cache entries. Later phases implemented M6, the M7 dashboard and M8. See the current status of deployment and G2 benchmarking in the [submission checklist](../ACCEPTANCE_CRITERIA.md#final-submission-checklist).
 
 ## Windows PowerShell runbook
 

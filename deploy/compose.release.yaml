@@ -1,0 +1,42 @@
+services:
+  db:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  gateway:
+    ports: !reset []
+
+  control:
+    ports: !reset []
+
+  refund-agent:
+    profiles: !reset []
+    ports: !reset []
+
+  eval-worker:
+    profiles: !reset []
+
+  edge:
+    build:
+      context: .
+      dockerfile: deploy/Frontend.Dockerfile
+    ports:
+      - "127.0.0.1:${TOMATO_EDGE_PORT:-8088}:8080"
+    depends_on:
+      gateway:
+        condition: service_healthy
+      control:
+        condition: service_healthy
+      refund-agent:
+        condition: service_healthy
+      trace-worker:
+        condition: service_healthy
+      eval-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

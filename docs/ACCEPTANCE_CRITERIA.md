@@ -36,7 +36,7 @@ The initial Phase 0 run passed 53 tests. The final Phase 0 run passed 56 tests a
 | Asynchronous observability | Tests verified trace redelivery, commit before acknowledgement, deduplicated writes, bounded backpressure, metadata privacy and accounting independence. Loopback HTTP tests verified a zero error rate for mixed successful responses and accurate traces for early disconnect, terminal write failure and committed provider failure. Authenticated APIs returned ledger-derived spend, team/provider summaries, percentiles and rates, with pagination and defined empty results. |
 | Reproducible infrastructure | Python 3.13.15 and the existing uv lockfile passed dependency and lint checks. Alembic round trips preserved Phase 1 team and key rows and passed drift checks. The gateway, control plane and worker built and passed readiness against PostgreSQL and Redis in an isolated Compose stack. |
 
-The full Phase 2 non-live suite passed **129 tests** with both integration services enabled. Four paid cases were deselected. The operator separately verified provider-reported token counts and exact INR charges for Azure OpenAI and Gemini in both streaming and non-streaming requests. The streaming trace repair was verified over loopback with mocked providers. M7's dashboard remains planned. [Phase 2 evidence and PowerShell verification](reports/PHASE_2_REPORT.md#verification)
+The full Phase 2 non-live suite passed **129 tests** with both integration services enabled. Four paid cases were deselected. The operator separately verified provider-reported token counts and exact INR charges for Azure OpenAI and Gemini in both streaming and non-streaming requests. The streaming trace repair was verified over loopback with mocked providers. The dashboard was verified with mocked browser APIs in Phase 5B. [Phase 2 evidence and PowerShell verification](reports/PHASE_2_REPORT.md#verification)
 
 ## Phase 3 verification
 
@@ -64,30 +64,33 @@ The operator verified the Turn 1 registry against Azure OpenAI. All 14 checks pa
 
 The evaluation path compares immutable versions across explicit model aliases, including the 64-cell refund fixture. The complete non-live suite passed 253 tests with mocked providers, PostgreSQL with pgvector and isolated Redis. Compose worker readiness and the populated migration round trip also passed. The operator's eight-cell smoke rerun and 64-cell Azure OpenAI and Gemini comparison passed trace and accounting checks. The full run scored 55/64 correctly with INR 1.399865 in confirmed charges. [Phase 4 report](reports/PHASE_4_REPORT.md#turn-2-live-evaluation)
 
-## Later milestones
+## Phase 5 application verification
 
-- Display request and attempt traces, p50/p95 latency, error rate and team spend in the admin dashboard.
-- [Refund backend](reports/PHASE_5A_REPORT.md) passed focused mocked gateway checks. Demonstrate a live resolution and inspect its gateway request IDs before marking M8 complete.
-- Verify that a declined quote cannot be confirmed and that the next offer carries a fresh reference. Covered by the focused PostgreSQL conversation test.
-- Publish the hardware, traffic generator, provider baseline and method alongside the 50-stream overhead measurement.
+| Check | Evidence |
+| --- | --- |
+| M7 dashboard and G1 operator workflows | The console shows request and attempt traces, p50/p95 latency, error rate and confirmed spend. Playwright checks desktop and mobile workflows using mocked APIs. Backend accounting and trace APIs are covered by real PostgreSQL and Redis tests. |
+| M8 gateway-only refund workflow | The operator passed eight live checks with 13 Gemini gateway requests, 5,505 confirmed tokens and ₹0.1626305 confirmed usage. Focused PostgreSQL tests verify order ownership, idempotent confirmation, stale references and decline. [Phase 5A](reports/PHASE_5A_REPORT.md) |
+| Isolated customer demo | Eight focused backend tests passed against temporary PostgreSQL. Six Playwright tests passed with mocked APIs. The operator separately verified live eligibility, confirmation, escalation, isolation, rejection, decline and immediate message rendering. [Phase 5B](reports/PHASE_5B_REPORT.md) |
+
+The integrated Phase 6A branch passed **262 non-live Python tests** with dedicated PostgreSQL/pgvector and Redis. Five live tests were deselected. The production frontend build and six API-mocked Playwright cases passed. The isolated release stack reached readiness at migration `0009_refund_memory`, with no Alembic drift. [Phase 6A report](reports/PHASE_6A_REPORT.md)
 
 ## Final submission checklist
 
 | Requirement | Evidence or remaining action |
 | --- | --- |
-| Repository is public | Verify anonymous access at submission. |
-| Repository created after the brief unlock | Pending comparison of GitHub creation metadata with the official unlock time. |
-| Default branch is `main` | Confirmed by the operator. |
-| Meaningful commits across the five-day competition window | Pending evidence across the full window. |
-| Secrets audit of current content and Git history | See the [Phase 3 audit](reports/PHASE_3_REPORT.md#secret-audit). Repeat against the final submission refs and files. |
-| README setup, feature status and links | [README](../README.md) documents setup, status and evaluator endpoints. Demo access is pending. |
+| Repository is public | Anonymous Git access and public GitHub metadata verified in Phase 6A. |
+| Repository created after the brief unlock | GitHub records creation on Dec 21 at 21:57 IST. The [published rules](https://acciojob.com/aiopen/rules) specify Dec 21 for unlock. Confirm the portal's exact unlock time. |
+| Default branch is `main` | Verified via anonymous GitHub API. |
+| Meaningful commits across the five-day competition window | Verified feature history spans Dec 21–23 IST as of Phase 6A. Check the final history before submitting by Dec 26. |
+| Secrets audit of current content and Git history | See the [Phase 6A audit](reports/PHASE_6A_REPORT.md#security-review). Repeat against the submitted refs. |
+| README setup, feature status and links | [README](../README.md) documents setup, app paths, evaluator endpoints and evidence. Add the public link in Phase 6B. |
 | Root architecture diagram, data model and trade-offs | [Architecture](../ARCHITECTURE.md). |
 | Environment template | [`.env.example`](../.env.example) with empty credential fields. |
 | AI usage log | [AI usage log](AI_USAGE_LOG.md). Update as later phases are verified. |
-| Test login or restricted demo access | Pending Phase 5. Verify intentionally restricted access from outside the development environment. |
-| Required endpoints and tool names | [Chat and evaluator contracts](API_CONTRACTS.md#mandatory-evaluator-contracts) verified locally. Verify required refund tool names when M8 lands and check the deployed contracts at submission. |
-| Mandatory M1–M8 | M1–M3 have local and provider evidence as documented. M4–M5 have local infrastructure evidence and operator-reported Phase 3 live verification. M6 has local registry and evaluation evidence and an operator-verified live two-version, two-model comparison. The M7 dashboard and M8 remain pending. |
-| Live deployment and incognito check | Pending Phase 5 deployment and anonymous browser verification. |
-| Mobile usability | Pending Phase 5 UI and checks. |
-| Final load-test results | Pending G2. Publish the baseline, reproducible workload and measured p95 gateway overhead. |
-| Walkthrough | Phase 3 answers are in [architecture](../ARCHITECTURE.md#walkthrough). Refresh them after Phases 4–5 and benchmark verification. |
+| Test login or restricted demo access | Local temporary customer sessions verified. Verify public demo and operator access from outside the deployment in Phase 6B. |
+| Required endpoints and tool names | The integrated branch retains the [evaluator](API_CONTRACTS.md#mandatory-evaluator-contracts) and [refund](API_CONTRACTS.md#refund-service-port-8002-optional-refund-profile) contracts. Repeat checks against deployed ingress in Phase 6B. |
+| Mandatory M1–M8 | Local and operator live evidence is recorded above and in the phase reports. Phase 6B covers deployed runtime verification. |
+| Live deployment and incognito check | Phase 6B. Submit the live link and keep it available through the period specified by the competition. [Published rules](https://acciojob.com/aiopen/rules) |
+| Mobile usability | Desktop and mobile Playwright workflows passed with mocked APIs. Repeat over deployed ingress in Phase 6B. |
+| Final load-test results | Phase 6C. Publish hardware, baseline, workload and measured p95 gateway overhead. |
+| Walkthrough | Use the [architecture answers](../ARCHITECTURE.md#walkthrough), phase evidence and Phase 6C measurements. |
