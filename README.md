@@ -17,7 +17,7 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
 | M6 Prompt registry and evaluations | Team-scoped prompts, immutable versions and datasets, promotion, background evaluations and verified live Azure OpenAI and Gemini comparisons. | Final evaluator walkthrough. |
 | M7 Observability | Async request and attempt traces, latencies, errors and ledger-derived spend APIs. Real local stores and loopback SSE tests. | Phase 5 dashboard and deployment verification. |
-| M8 Reference refund agent | Planned. | Phase 5 tool workflow through the gateway. |
+| M8 Reference refund agent | Contextual chat, tool timeline, confirmation and decline implemented. Live check pending. | [Service and demonstration](docs/reports/PHASE_5A_REPORT.md) |
 | G1 Admin UI | Planned. | Phase 5 UI and mobile checks. |
 | G2 Load test | Pending. | Run the reproducible 50-stream benchmark and publish measured p95 gateway overhead. |
 | G3 Shadow traffic | Pending. | Later work. |

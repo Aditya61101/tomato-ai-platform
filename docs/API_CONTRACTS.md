@@ -132,3 +132,36 @@ Exact scoring compares the entire text. Normalized exact scoring collapses Unico
 Apply `uv run --locked alembic upgrade head` before starting the updated services. Rebuild gateway, control and both workers together with `docker compose --profile evaluation up -d --build` for an all-container deployment. Stop host processes occupying the same ports first.
 
 Results and the verifier's exported result rows now include nullable `score_reason`. Historical rows and unscored failures stay null. A match is `matched`. Other outcomes include value_mismatch, missing_field, type_mismatch, invalid_json, output_truncated, incomplete_output, provider_refusal, output_too_large and empty_output. Reasons describe the observed response only. They contain no response text and do not change scoring denominators.
+
+## Refund service (port 8002, optional refund profile)
+
+Use a customer bearer on each /refund request. No administrator or gateway key belongs in a customer client. Unknown orders and orders belonging to another customer both return 404.
+
+- GET /refund/orders lists synthetic orders for the authenticated identity.
+- POST /refund/chat takes `{"order_id":"T-101","message":"My item is missing. Can I get a refund?"}`. Returns message, order, ordered tool names and request_ids. Gateway limits surface as 429. A failed or invalid tool turn returns a sanitized error. Re-read the order on timeout.
+- POST /refund/confirm takes order_id and reference (the pending UUID). Require a separate explicit UI action displaying amount_paise divided by 100. A repeated successful confirmation returns the existing receipt. Stale, invalid or expired references return 409.
+- GET /readyz probes database access. It does not validate provider credentials.
+
+Orders include order_id, item, amount_paise, reported_at, delivered_at, state, reference, expires_at and eligibility. Only pending orders can be confirmed. Escalated references identify simulated support tickets. Chat tools are get_order, get_refund_policy, check_refund_eligibility, get_refund_status, issue_refund and escalate_to_human. No tool accepts customer-supplied parameters.
+
+### Refund conversations and decisions (migration 0009)
+
+POST /refund/chat accepts an optional conversation_id UUID. Omit it to resume the current conversation for this authenticated order or start one if none is active. Pass the returned ID on follow-ups. A mismatched customer, order or conversation returns 404. An explicitly expired conversation returns 410. Omit its ID on the next turn to restart. Concurrent or superseded turns return 409. Re-read the order before retrying. The default idle lifetime is 1,800 seconds (REFUND_CONVERSATION_TTL_SECONDS, range 120–86,400).
+
+Success retains message, order, tools and request_ids. Additional fields include conversation_id, gateway_request_ids (same ordered IDs), resolution (status, amount_paise, reference, expires_at) and tool_events. Each event contains name, status and latency_ms. Read latency measures local projection from the loaded order. Action latency includes the final database transaction. Neither includes model latency. Use gateway traces for model timings. A failed turn may include partial tool_events and request IDs.
+
+POST /refund/decline accepts the same authenticated order_id and reference as /refund/confirm. Display separate Confirm and Decline controls only on pending offers. Chat text alone never commits either decision. Both endpoints return the order directly. Repeating the same decision on the current reference is idempotent. The opposite decision, an expired offer or a superseded reference returns 409. A new claim after decline or expiry can produce a different offer. A chat session expiring does not cancel or extend a quote.
+
+Order states are open, pending, declined, expired, rejected, escalated and refunded. Expired and rejected are computed when reading the record. A reference is not a credential. Always authenticate independently.
+
+## Phase 5B · Customer demo
+
+After Phase 5A migrations, set `REFUND_DEMO_ENABLED=true` and recreate the refund container. Keep the existing team key and legacy customer secrets configured server-side. No additional migration is needed.
+
+When enabled, unauthenticated `POST /refund/demo/session` accepts exactly `{"persona":"asha"}` or `{"persona":"kabir"}` and returns a no-store JSON response containing `token` and UTC `expires_at`. The endpoint is absent by default. Use the temporary bearer only on the refund service. Each selection creates a fresh synthetic customer scope with the same display order numbers. The service checks expiry on admission. Switching customers discards the client credential. The previous token remains valid for up to 30 minutes from creation.
+
+The service stores a 32-character digest of a random 256-bit token in the existing owner field. Demo orders use an internal key prefix and the existing five-character order number. All reads and locked mutations require the full owner. The two original named customers retain their original rows. The demo reserves 32-character owners and uses the immutable sample report timestamp as creation time. Revisit both conventions before adding real customers. Issuance is serialized with a PostgreSQL transaction advisory lock. New sessions remove demo rows older than 32 minutes, leaving time for in-flight turns. Without further issuance expired rows remain inaccessible until cleanup. Capacity is bounded at 4,000 demo rows with a conservative four-row admission check (429).
+
+This endpoint grants access to a shared paid gateway team. Set restrictive team budgets and key RPM, rate-limit issuance at public ingress and keep /admin protected. Session isolation covers orders, conversations and decisions. Shared team spend and capacity can affect other visitors.
+
+Verification used isolated PostgreSQL 16.2 with the refund table created from ORM metadata. Eight refund tests passed including concurrent same-persona creation, foreign conversation and confirmation rejection, legacy order preservation, expiry, cleanup and disabled issuance. A Chromium smoke test through Vite and Uvicorn verified a refund followed by a fresh open order at 390 and 1440 pixels with a simulated gateway. The full platform suite and paid providers were outside this run.

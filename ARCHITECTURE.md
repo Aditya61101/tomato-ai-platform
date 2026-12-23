@@ -105,7 +105,7 @@ Native text and tool SSE can start before provider settlement. On a committed fa
 | `prompts`, `prompt_versions`, `prompt_promotions` | Team-scoped identifier, immutable numbered messages and variables, same-prompt production pointer, and promotion history. |
 | `evaluation_datasets`, `dataset_snapshots`, `dataset_cases` | Team-scoped dataset identity, immutable numbered snapshots and ordered labelled cases. |
 
-Evaluation runs freeze a prompt/dataset selection, gateway route identity and parameters. Cells uniquely combine a run, prompt version, model alias and case. A gateway-accepted dispatch cannot be reclaimed as queued even if its worker disappears. Mock orders and refund state belong to the future reference application. [Durable evaluation ADR](docs/adr/0007-durable-evaluations.md)
+Evaluation runs freeze a prompt/dataset selection, gateway route identity and parameters. Cells uniquely combine a run, prompt version, model alias and case. A gateway-accepted dispatch cannot be reclaimed as queued even if its worker disappears. The refund service owns mock orders and refund state. [Durable evaluation ADR](docs/adr/0007-durable-evaluations.md)
 
 ## Trade-offs
 
@@ -127,3 +127,15 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 2. **How does the breaker open and close?** Redis opens it after the configured failure threshold. The first eligible request after cooldown obtains the half-open lease. Success closes it, failure reopens it and a neutral result releases the probe. Lease expiry allows a replacement probe. Epochs fence stale results. Routing can choose a compatible alternative before stream commitment.
 3. **How do you stop the cache from serving a wrong answer?** Start with a restricted informational grammar and an exact key scoped to tenant and compatibility. For semantic lookup, require cosine similarity and an exact anchor match before serving an unexpired, vetted entry. Tools, personalization, unsupported contexts, chaos and structured tasks bypass reuse.
 4. **What breaks first at 10× traffic?** Likely pressure points are upstream quotas and long concurrent streams, database connection pools and per-team lock contention during paid bursts, cosine scans as entries fill, and trace queue or worker throughput. Those are predictions. G2 must establish actual limits and p95 overhead under a reproducible load.
+
+## Refund reference service
+
+A dedicated FastAPI process on host port 8002 serves one team with two synthetic customer identities. It receives a team key, never provider keys. A request selects one owned order. A bounded loop calls the gateway, executes argument-free tools locally and replays tool-call metadata. Each turn returns the server-issued gateway request IDs for administrator trace lookup. Model prose is discarded to keep customer-facing claims grounded in persisted state.
+
+The PostgreSQL refund_orders row holds one synthetic item, evidence, report time, quote, resolution reference and state. One reference serves as either a mock ticket or an offer that becomes a receipt. This deliberately limits the demo to one missing-item claim per order. Row locks serialize writes. The model cannot confirm, select another customer, or set a price. No database transaction spans a gateway call. The mock ledger has no external payment side effects or human ticket delivery.
+
+### Refund conversation concurrency
+
+Each owned order carries one resumable conversation UUID, expiry, up to six recent intent/action/outcome summaries, and a separate short-lived turn lease. A short locked transaction claims a 105-second lease before the 90-second chat loop. Another transaction verifies the lease, rechecks policy and commits the tool action and history together. Failed turns release only their own lease. A crashed process leaves a reclaimable lease. Explicit confirmation or decline invalidates an in-flight turn so a late model result cannot undo the decision.
+
+The model selects read tools and, for claims only, eligible actions after prerequisite reads. For ambiguous follow-ups it can select a bounded response intent. The server renders text using current order data. No arbitrary model prose, raw transcript, tool arguments, provider metadata or customer credentials are stored in conversation history. This sacrifices verbatim recall. Expiry stops reuse and the next successful new conversation overwrites old summaries. There is no background deletion job.
