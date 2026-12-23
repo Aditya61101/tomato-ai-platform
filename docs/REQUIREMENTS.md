@@ -11,7 +11,7 @@ Tomato centralizes LLM access for 40 product teams. The gateway serves OpenAI Ch
 | M5 | Redact phone, email, Aadhaar and PAN before calls and logging. Enforce blocked topics, validate output JSON schema, run exactly one repair on invalid output | Nested pattern redaction, phrase matching and bounded schema validation with one affordable repair opportunity. [Phase 3 report](reports/PHASE_3_REPORT.md). |
 | M6 | Immutable prompt versions and variables, reusable datasets, background comparisons over two versions and two models, accuracy/latency/cost, promotion without redeploy | Registry and immutable datasets with durable background evaluation, deterministic scoring and ledger-backed comparisons. [Phase 4 report](reports/PHASE_4_REPORT.md) |
 | M7 | Asynchronous persistence of request and provider-attempt traces, p50/p95 latency, error rate and per-team expenditure dashboard | Trace pipeline and authenticated read APIs implemented. The dashboard remains planned. |
-| M8 | Refund-resolution agent with mock orders tools and exclusive LLM access through gateway | Planned. |
+| M8 | Refund-resolution agent with mock orders tools and exclusive LLM access through gateway | Backend implemented. Live verification pending. |
 
 Additional planned work includes an admin UI for teams, keys, budgets and policies, shadow traffic and comparison reports, a read-only MCP analytics server, A/B routing with online metrics and optional Hindi PII detection. The performance target is 50 concurrent streams with gateway p95 overhead below 50 ms excluding upstream time, measured with a reproducible harness.
 

@@ -151,6 +151,24 @@ services:
       retries: 12
       start_period: 5s
 
+  refund-agent:
+    <<: *backend
+    profiles: ["refund"]
+    command: ["uvicorn", "tomato.refund.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      DATABASE_URL: *database-url
+      REFUND_GATEWAY_URL: http://gateway:8000
+      REFUND_TEAM_API_KEY: ${REFUND_TEAM_API_KEY:-}
+      REFUND_ASHA_TOKEN: ${REFUND_ASHA_TOKEN:-}
+      REFUND_KABIR_TOKEN: ${REFUND_KABIR_TOKEN:-}
+      REFUND_MODEL: ${REFUND_MODEL:-auto}
+    ports:
+      - "127.0.0.1:8002:8000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck: *ready
+
   eval-worker:
     <<: *backend
     profiles: ["evaluation"]

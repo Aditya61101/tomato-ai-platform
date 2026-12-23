@@ -67,7 +67,7 @@ The evaluation path compares immutable versions across explicit model aliases, i
 ## Later milestones
 
 - Display request and attempt traces, p50/p95 latency, error rate and team spend in the admin dashboard.
-- Demonstrate refund resolution with all generation calls going through the gateway.
+- [Refund backend](reports/PHASE_5A_REPORT.md) passed focused mocked gateway checks. Demonstrate a live resolution and inspect its gateway request IDs before marking M8 complete.
 - Publish the hardware, traffic generator, provider baseline and method alongside the 50-stream overhead measurement.
 
 ## Final submission checklist

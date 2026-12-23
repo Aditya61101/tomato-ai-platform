@@ -132,3 +132,14 @@ Exact scoring compares the entire text. Normalized exact scoring collapses Unico
 Apply `uv run --locked alembic upgrade head` before starting the updated services. Rebuild gateway, control and both workers together with `docker compose --profile evaluation up -d --build` for an all-container deployment. Stop host processes occupying the same ports first.
 
 Results and the verifier's exported result rows now include nullable `score_reason`. Historical rows and unscored failures stay null. A match is `matched`. Other outcomes include value_mismatch, missing_field, type_mismatch, invalid_json, output_truncated, incomplete_output, provider_refusal, output_too_large and empty_output. Reasons describe the observed response only. They contain no response text and do not change scoring denominators.
+
+## Refund service (port 8002, optional refund profile)
+
+Use a customer bearer on each /refund request. No administrator or gateway key belongs in a customer client. Unknown orders and orders belonging to another customer both return 404.
+
+- GET /refund/orders lists synthetic orders for the authenticated identity.
+- POST /refund/chat takes `{"order_id":"T-101","message":"My item is missing. Can I get a refund?"}`. Returns message, order, ordered tool names and request_ids. Gateway limits surface as 429. A failed or invalid tool turn returns a sanitized error. Re-read the order on timeout.
+- POST /refund/confirm takes order_id and reference (the pending UUID). Require a separate explicit UI action displaying amount_paise divided by 100. A repeated successful confirmation returns the existing receipt. Stale, invalid or expired references return 409.
+- GET /readyz probes database access. It does not validate provider credentials.
+
+Orders include order_id, item, amount_paise, reported_at, delivered_at, state, reference, expires_at and eligibility. Only pending orders can be confirmed. Escalated references identify simulated support tickets. Chat tools are get_order, get_refund_policy, check_refund_eligibility, get_refund_status, issue_refund and escalate_to_human. No tool accepts customer-supplied parameters.
