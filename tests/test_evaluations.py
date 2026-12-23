@@ -22,7 +22,7 @@ from tomato.control.app import create_app as control_app
 from tomato.db.evaluation import EvaluationCell, EvaluationRun
 from tomato.evaluation_reports import comparison
 from tomato.evaluation_scoring import score, score_reason
-from tomato.evaluation_worker import GROUP, STREAM, EvaluationWorker
+from tomato.evaluation_worker import GROUP, INSTANCE_HEARTBEAT, STREAM, EvaluationWorker
 from tomato.evaluations import claim, complete_cell, recover
 from tomato.gateway.app import create_app as gateway_app
 from tomato.gateway.providers.config import GatewaySettings
@@ -160,7 +160,11 @@ async def test_full_comparison_and_isolation(environment):
         assert (await public.get("/internal/evaluations/models", headers=key)).status_code == 401
         assert (await admin.get(path + "/results?limit=5")).json()["next_offset"] == 5
 
+        worker.settings = worker.settings.model_copy(update={"evaluation_recovery_seconds": 60})
         await worker.once()
+        assert await worker.resources.redis.exists(INSTANCE_HEARTBEAT)
+        await worker.once()
+        assert (await admin.get(path)).json()["progress"]["queued"] == 48
         prompt = f"/admin/teams/{team}/prompts/{data['prompt_id']}"
         assert (await admin.post(prompt + "/promote", json={"version": 2})).status_code == 200
         datasets = (await admin.get(f"/admin/teams/{team}/datasets")).json()["items"]
