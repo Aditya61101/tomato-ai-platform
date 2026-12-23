@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Headset, RefreshCw, Send, ShoppingBag } from "lucide-react";
+import {
+  Headset,
+  LoaderCircle,
+  RefreshCw,
+  Send,
+  ShoppingBag,
+} from "lucide-react";
 import { Button } from "./shared";
 
 type Order = {
@@ -17,7 +23,12 @@ type Turn = {
   message: string;
   order: Order;
 };
-type Entry = { question: string; reply: Turn };
+type Entry = { id: number; question: string } & (
+  | { status: "pending" }
+  | { status: "answered"; reply: Turn }
+  | { status: "failed"; error: string }
+);
+type Thread = { entries: Entry[]; conversationId?: string };
 const money = (o: Order) =>
   (o.amount_paise / 100).toLocaleString("en-IN", {
     style: "currency",
@@ -150,16 +161,21 @@ export function Refund() {
 function Support({ token }: { token: string }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [selected, select] = useState("");
-  const [threads, update] = useState<Record<string, Entry[]>>({});
+  const [threads, update] = useState<Record<string, Thread>>({});
   const [draft, write] = useState("");
   const [busy, wait] = useState("");
   const [error, fail] = useState("");
 
   const [now, tick] = useState(Date.now);
   const active = useRef<AbortController | null>(null);
+  const sequence = useRef(0);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const order = orders.find((o) => o.order_id === selected);
-  const entries = threads[selected] ?? [];
+  const thread = threads[selected];
+  const entries = thread?.entries ?? [];
+  const last = entries.at(-1);
+  const expired = last?.status === "failed" && last.error === errors[410];
   const expiry = Date.parse(order?.expires_at ?? "");
   const pending = order?.state === "pending";
   useEffect(() => {
@@ -181,17 +197,58 @@ function Support({ token }: { token: string }) {
     fail("");
   }
   async function request(action: "orders" | "chat" | "confirm" | "decline") {
-    if (active.current) return;
+    const question = draft.trim();
+    if (
+      active.current ||
+      (action === "chat" && (!order || !question || expired))
+    )
+      return;
     const controller = new AbortController();
     active.current = controller;
+    const entryId = action === "chat" ? ++sequence.current : undefined;
     wait(action);
     fail("");
+    if (entryId !== undefined) {
+      const entry: Entry = { id: entryId, question, status: "pending" };
+      update((previous) => ({
+        ...previous,
+        [selected]: {
+          ...previous[selected],
+          entries: [...(previous[selected]?.entries ?? []), entry].slice(-30),
+        },
+      }));
+      write("");
+      composer.current?.focus();
+    }
+    function settle(result: { reply: Turn } | { error: string }) {
+      if (entryId === undefined) {
+        if ("error" in result) fail(result.error);
+        return;
+      }
+      update((previous) => {
+        const current = previous[selected];
+        if (!current) return previous;
+        const entry: Entry =
+          "reply" in result
+            ? { id: entryId, question, status: "answered", reply: result.reply }
+            : { id: entryId, question, status: "failed", error: result.error };
+        return {
+          ...previous,
+          [selected]: {
+            conversationId:
+              "reply" in result
+                ? result.reply.conversation_id
+                : current.conversationId,
+            entries: current.entries.map((e) => (e.id === entryId ? entry : e)),
+          },
+        };
+      });
+    }
     const timer = setTimeout(
       () => controller.abort(),
       action === "chat" ? 105000 : 15000,
     );
     try {
-      const question = draft.trim();
       const body =
         action === "orders"
           ? undefined
@@ -199,7 +256,7 @@ function Support({ token }: { token: string }) {
             ? {
                 order_id: selected,
                 message: question,
-                conversation_id: entries.at(-1)?.reply.conversation_id,
+                conversation_id: thread?.conversationId,
               }
             : { order_id: selected, reference: order?.reference };
       const res = await fetch("/refund/" + action, {
@@ -214,10 +271,11 @@ function Support({ token }: { token: string }) {
         redirect: "error",
       });
       if (!res.ok) {
-        fail(
-          errors[res.status] ??
+        settle({
+          error:
+            errors[res.status] ??
             "Refund service unavailable. Refresh orders to check the outcome.",
-        );
+        });
         return;
       }
       const data = await res.json();
@@ -234,19 +292,18 @@ function Support({ token }: { token: string }) {
       } else {
         const next: Order = action === "chat" ? data.order : data;
         if (next.order_id !== selected) throw Error();
-        setOrders(orders.map((o) => (o.order_id === selected ? next : o)));
+        setOrders((previous) =>
+          previous.map((o) => (o.order_id === selected ? next : o)),
+        );
         if (action === "chat") {
-          update({
-            ...threads,
-            [selected]: [...entries, { question, reply: data }].slice(-30),
-          });
-          write("");
+          settle({ reply: data });
         }
       }
     } catch {
-      fail(
-        "Could not verify the response. Check the service and refresh orders before retrying.",
-      );
+      settle({
+        error:
+          "Could not verify the response. Check the service and refresh orders before retrying.",
+      });
     } finally {
       clearTimeout(timer);
       active.current = null;
@@ -347,20 +404,52 @@ function Support({ token }: { token: string }) {
               </div>
             </div>
           )}
-          {entries.map(({ question, reply }, i) => (
+          {entries.map((entry) => (
             <div
-              key={i}
+              key={entry.id}
               className="grid gap-3 min-w-0 [overflow-wrap:anywhere]"
             >
-              <p className="justify-self-end bg-teal-950 text-white rounded-xl p-3 max-w-[85%]">
-                {question}
+              <p className="justify-self-end bg-teal-950 text-white rounded-xl p-3 max-w-[85%] whitespace-pre-wrap">
+                {entry.question}
               </p>
-              <p className="justify-self-start bg-accent rounded-xl p-3">
-                {reply.message}
-              </p>
+              {entry.status === "answered" ? (
+                <p className="justify-self-start bg-accent rounded-xl p-3 whitespace-pre-wrap">
+                  {entry.reply.message}
+                </p>
+              ) : entry.status === "pending" ? (
+                <div
+                  role="status"
+                  className="justify-self-start flex items-center gap-2 rounded-xl bg-accent px-3 py-2 text-muted-foreground"
+                >
+                  <LoaderCircle
+                    size={16}
+                    className="shrink-0 motion-safe:animate-spin"
+                    aria-hidden="true"
+                  />
+                  Checking the order…
+                </div>
+              ) : (
+                <div className="justify-self-start rounded-xl border border-red-200 bg-red-50 p-3 grid gap-2">
+                  <p role="alert" className="text-destructive">
+                    {entry.error}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="justify-self-start"
+                    disabled={!!busy || expired || !!draft}
+                    onClick={() => {
+                      write(entry.question);
+                      composer.current?.focus();
+                    }}
+                  >
+                    Edit message
+                  </Button>
+                </div>
+              )}
             </div>
           ))}
-          {busy === "chat" && <p>Checking the order…</p>}
         </div>
         {order.state === "refunded" && (
           <p role="status">Demo refund confirmed for {money(order)}.</p>
@@ -403,10 +492,13 @@ function Support({ token }: { token: string }) {
           </div>
         )}
         {alert}
-        {error === errors[410] && (
+        {expired && (
           <Button
             onClick={() => {
-              update({ ...threads, [selected]: [] });
+              update((previous) => ({
+                ...previous,
+                [selected]: { entries: [] },
+              }));
               fail("");
             }}
           >
@@ -414,21 +506,39 @@ function Support({ token }: { token: string }) {
           </Button>
         )}
         <form
-          className="flex gap-2"
+          className="flex items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (draft.trim()) void request("chat");
+            if (draft.trim() && !busy && !expired) void request("chat");
           }}
         >
-          <input
+          <textarea
+            ref={composer}
             aria-label="Message"
             placeholder="Ask about this order…"
             maxLength={1500}
-            disabled={!!busy}
+            rows={1}
+            className="min-h-11 max-h-40 resize-y font-sans text-sm"
+            disabled={expired || (!!busy && busy !== "chat")}
             value={draft}
             onChange={(e) => write(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                if (!busy && !expired) e.currentTarget.form?.requestSubmit();
+              }
+            }}
           />
-          <Button aria-label="Send" disabled={!!busy || !draft.trim()}>
+          <Button
+            type="submit"
+            aria-label="Send"
+            className="h-11"
+            disabled={!!busy || expired || !draft.trim()}
+          >
             <Send size={16} />
           </Button>
         </form>
