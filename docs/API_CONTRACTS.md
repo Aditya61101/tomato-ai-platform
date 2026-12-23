@@ -143,3 +143,13 @@ Use a customer bearer on each /refund request. No administrator or gateway key b
 - GET /readyz probes database access. It does not validate provider credentials.
 
 Orders include order_id, item, amount_paise, reported_at, delivered_at, state, reference, expires_at and eligibility. Only pending orders can be confirmed. Escalated references identify simulated support tickets. Chat tools are get_order, get_refund_policy, check_refund_eligibility, get_refund_status, issue_refund and escalate_to_human. No tool accepts customer-supplied parameters.
+
+### Refund conversations and decisions (migration 0009)
+
+POST /refund/chat accepts an optional conversation_id UUID. Omit it to resume the current conversation for this authenticated order or start one if none is active. Pass the returned ID on follow-ups. A mismatched customer, order or conversation returns 404. An explicitly expired conversation returns 410. Omit its ID on the next turn to restart. Concurrent or superseded turns return 409. Re-read the order before retrying. The default idle lifetime is 1,800 seconds (REFUND_CONVERSATION_TTL_SECONDS, range 120–86,400).
+
+Success retains message, order, tools and request_ids. Additional fields include conversation_id, gateway_request_ids (same ordered IDs), resolution (status, amount_paise, reference, expires_at) and tool_events. Each event contains name, status and latency_ms. Read latency measures local projection from the loaded order. Action latency includes the final database transaction. Neither includes model latency. Use gateway traces for model timings. A failed turn may include partial tool_events and request IDs.
+
+POST /refund/decline accepts the same authenticated order_id and reference as /refund/confirm. Display separate Confirm and Decline controls only on pending offers. Chat text alone never commits either decision. Both endpoints return the order directly. Repeating the same decision on the current reference is idempotent. The opposite decision, an expired offer or a superseded reference returns 409. A new claim after decline or expiry can produce a different offer. A chat session expiring does not cancel or extend a quote.
+
+Order states are open, pending, declined, expired, rejected, escalated and refunded. Expired and rejected are computed when reading the record. A reference is not a credential. Always authenticate independently.

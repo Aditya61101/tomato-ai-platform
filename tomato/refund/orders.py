@@ -62,7 +62,9 @@ def view(row, now):
     if state == "pending" and (
         now >= row.expires_at or row.amount != row.quoted_amount or decision(row, now) != "eligible"
     ):
-        state = "open"
+        state = "expired"
+    if state in {"open", "expired"} and decision(row, now) == "outside_window":
+        state = "rejected"
     return dict(
         order_id=row.id,
         item=row.item,
@@ -70,7 +72,9 @@ def view(row, now):
         reported_at=row.reported_at.isoformat(),
         delivered_at=row.delivered_at.isoformat(),
         state=state,
-        reference=str(row.reference) if state != "open" else None,
+        reference=str(row.reference)
+        if state in {"pending", "refunded", "escalated", "declined"}
+        else None,
         expires_at=row.expires_at.isoformat() if state == "pending" else None,
         eligibility=decision(row, now),
     )
@@ -85,41 +89,83 @@ async def catalog(sessions, owner):
         return [view(row, now) for row in rows]
 
 
-async def resolve(sessions, owner, order_id, action="read", reference: UUID | None = None):
+async def locked(db, owner, order_id):
+    row = await db.scalar(
+        select(RefundOrder)
+        .where(RefundOrder.id == order_id, RefundOrder.owner == owner)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(404, "Order unavailable")
+    return row, await db.scalar(select(func.clock_timestamp()))
+
+
+async def begin_turn(sessions, owner, order_id, conversation_id):
     async with sessions.begin() as db:
-        query = select(RefundOrder).where(RefundOrder.id == order_id, RefundOrder.owner == owner)
-        row = await db.scalar(query if action == "read" else query.with_for_update())
-        if not row:
-            raise HTTPException(404, "Order unavailable")
-        now = await db.scalar(select(func.clock_timestamp()))
+        row, now = await locked(db, owner, order_id)
+        if conversation_id and conversation_id != row.conversation_id:
+            raise HTTPException(404, "Conversation unavailable")
+        if row.turn_id and row.turn_until > now:
+            raise HTTPException(409, "A turn is in progress for this order")
+        active = row.conversation_until and row.conversation_until > now
+        if conversation_id and not active:
+            raise HTTPException(410, "Conversation expired. Start a new chat.")
+        row.turn_id = uuid4()
+        row.turn_until = now + timedelta(seconds=105)
+        return row.turn_id, view(row, now), row.history if active else []
+
+
+async def release(sessions, owner, order_id, turn):
+    async with sessions.begin() as db:
+        row, _ = await locked(db, owner, order_id)
+        if row.turn_id == turn:
+            row.turn_id = row.turn_until = None
+
+
+def apply_action(row, now, action):
+    current = view(row, now)
+    if current["state"] not in {"open", "declined", "expired"}:
+        return
+    if action == "issue_refund" and current["eligibility"] == "eligible":
+        row.state = "pending"
+        row.reference = uuid4()
+        row.quoted_amount = row.amount
+        row.resolved_at = None
+        row.expires_at = now + timedelta(minutes=10)
+    elif action == "escalate_to_human" and current["eligibility"] == "review":
+        row.state = "escalated"
+        row.reference = uuid4()
+        row.resolved_at = now
+        row.expires_at = None
+
+
+async def finish(sessions, owner, order_id, turn, history, intent, action, ttl):
+    async with sessions.begin() as db:
+        row, now = await locked(db, owner, order_id)
+        if row.turn_id != turn or row.turn_until <= now:
+            raise HTTPException(409, "Turn superseded. Refresh order status.")
+        apply_action(row, now, action)
         current = view(row, now)
-        if action == "confirm":
-            if (
-                reference is None
-                or row.reference != reference
-                or current["state"] not in {"pending", "refunded"}
-            ):
-                raise HTTPException(409, "No matching active refund offer")
-            if row.state != "refunded":
-                row.state = "refunded"
-                row.resolved_at = now
-                row.expires_at = None
-        elif (
-            action == "issue_refund"
-            and current["state"] == "open"
-            and current["eligibility"] == "eligible"
-        ):
-            row.state = "pending"
-            row.reference = uuid4()
-            row.quoted_amount = row.amount
-            row.expires_at = now + timedelta(minutes=10)
-        elif (
-            action == "escalate_to_human"
-            and current["state"] == "open"
-            and current["eligibility"] == "review"
-        ):
-            row.state = "escalated"
-            row.reference = uuid4()
+        if not history:
+            row.conversation_id = uuid4()
+        row.history = [*history, {"intent": intent, "state": current["state"], "action": action}][
+            -6:
+        ]
+        row.conversation_until = now + timedelta(seconds=ttl)
+        row.turn_id = row.turn_until = None
+        return row.conversation_id, current
+
+
+async def resolve(sessions, owner, order_id, action, reference: UUID):
+    async with sessions.begin() as db:
+        row, now = await locked(db, owner, order_id)
+        target = {"confirm": "refunded", "decline": "declined"}[action]
+        current = view(row, now)
+        if reference != row.reference or current["state"] not in {"pending", target}:
+            raise HTTPException(409, "No matching active refund offer")
+        if row.state != target:
+            row.state = target
             row.resolved_at = now
             row.expires_at = None
+            row.turn_id = row.turn_until = None
         return view(row, now)

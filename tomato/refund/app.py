@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     refund_asha_token: SecretStr = Field(min_length=24)
     refund_kabir_token: SecretStr = Field(min_length=24)
     refund_model: str = "auto"
+    refund_conversation_ttl_seconds: int = Field(default=1800, ge=120, le=86400)
 
 
 class Selection(BaseModel):
@@ -35,6 +36,7 @@ class Selection(BaseModel):
 
 
 class Chat(Selection):
+    conversation_id: UUID | None = None
     message: str = Field(min_length=1, max_length=1500)
 
 
@@ -117,6 +119,8 @@ def create_app(settings: Settings | None = None, transport=None):
                     config.refund_model,
                     events,
                     ids,
+                    body.conversation_id,
+                    config.refund_conversation_ttl_seconds,
                 )
         except httpx.HTTPStatusError as exc:
             status = {400: 400, 429: 429}.get(exc.response.status_code, 502)
@@ -135,7 +139,9 @@ def create_app(settings: Settings | None = None, transport=None):
             {
                 "detail": "Unable to complete this turn. Check order status before retrying.",
                 "request_ids": ids,
-                "tools": events,
+                "tools": [e["name"] for e in events],
+                "tool_events": events,
+                "gateway_request_ids": ids,
             },
             status_code=status,
         )
@@ -143,5 +149,9 @@ def create_app(settings: Settings | None = None, transport=None):
     @app.post("/refund/confirm")
     async def confirm(body: Confirmation, owner: actor):
         return await resolve(app.state.sessions, owner, body.order_id, "confirm", body.reference)
+
+    @app.post("/refund/decline")
+    async def decline(body: Confirmation, owner: actor):
+        return await resolve(app.state.sessions, owner, body.order_id, "decline", body.reference)
 
     return app

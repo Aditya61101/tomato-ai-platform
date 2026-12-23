@@ -155,3 +155,119 @@ async def test_refund_workflow(database):
         assert results[0].json()["state"] == "refunded"
         await seed(app.state.sessions)
         assert (await chat(message="refund status")).json()["order"]["reference"] == new
+
+
+@pytest.mark.database
+async def test_refund_conversation(database):
+    config = Settings(
+        _env_file=None,
+        database_url=database["database_url"],
+        refund_asha_token="a" * 32,
+        refund_kabir_token="b" * 32,
+        refund_team_api_key="team",
+        refund_gateway_url="http://gateway.test",
+    )
+    entered, unblock = asyncio.Event(), asyncio.Event()
+
+    async def gateway(request):
+        body = json.loads(request.content)
+        ChatRequest.model_validate(body)
+        messages = body["messages"]
+        text = messages[1]["content"]
+        names = []
+        if text == "hold status":
+            entered.set()
+            await unblock.wait()
+        if "missing" in text:
+            names = (
+                ["get_order", "check_refund_eligibility"]
+                if len(messages) == 2
+                else ["issue_refund"]
+            )
+        else:
+            assert "issue_refund" not in [t["function"]["name"] for t in body["tools"]]
+        if text == "Explain that":
+            assert "pending" in messages[0]["content"]
+            assert "private@example.com" not in messages[0]["content"]
+        tools = [
+            {"id": uuid4().hex, "type": "function", "function": {"name": n, "arguments": "{}"}}
+            for n in names
+        ]
+        return httpx.Response(
+            200,
+            headers={"X-Request-ID": uuid4().hex},
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls" if names else "stop",
+                        "message": {
+                            "content": "amount"
+                            if text == "Explain that"
+                            else "Refund approved for 50000",
+                            "tool_calls": tools,
+                        },
+                    }
+                ]
+            },
+        )
+
+    app = create_app(config, httpx.MockTransport(gateway))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": "Bearer " + "b" * 32},
+        ) as client,
+    ):
+
+        async def chat(text, cid=None):
+            return await client.post(
+                "/refund/chat", json={"message": text, "order_id": "T-201", "conversation_id": cid}
+            )
+
+        first = (await chat("missing item private@example.com")).json()
+        cid = first["conversation_id"]
+        ref = first["order"]["reference"]
+        assert first["tool_events"][-1]["status"] == "awaiting_confirmation"
+        assert all(e["latency_ms"] >= 0 for e in first["tool_events"])
+        assert first["request_ids"] == first["gateway_request_ids"]
+        assert "₹180.00" in (await chat("Explain that", cid)).json()["message"]
+        assert "50000" not in (await chat("why only ₹180?", cid)).json()["message"]
+        assert (await chat("Okay proceed", cid)).json()["order"]["state"] == "pending"
+        assert (await chat("write python for a refund calculator", cid)).json()["tools"] == []
+        assert (await chat("refund status", str(uuid4()))).status_code == 404
+        mismatched = await client.post(
+            "/refund/chat",
+            headers={"Authorization": "Bearer " + "a" * 32},
+            json={"message": "refund status", "order_id": "T-101", "conversation_id": cid},
+        )
+        assert mismatched.status_code == 404
+        task = asyncio.create_task(chat("hold status", cid))
+        await asyncio.wait_for(entered.wait(), 3)
+        try:
+            assert (await chat("refund status", cid)).status_code == 409
+            data = {"order_id": "T-201", "reference": ref}
+            for _ in range(2):
+                assert (await client.post("/refund/decline", json=data)).json()[
+                    "state"
+                ] == "declined"
+        finally:
+            unblock.set()
+        assert (await task).status_code == 409
+        assert (await client.post("/refund/confirm", json=data)).status_code == 409
+        new = (await chat("missing item", cid)).json()
+        assert new["order"]["state"] == "pending" and new["order"]["reference"] != ref
+        assert (await client.post("/refund/decline", json=data)).status_code == 409
+        for _ in range(7):
+            await chat("write code", cid)
+        async with app.state.sessions.begin() as db:
+            row = await db.get(RefundOrder, "T-201")
+            assert len(row.history) == 6
+            assert all(set(item) == {"intent", "state", "action"} for item in row.history)
+            row.conversation_until = datetime.now(UTC) - timedelta(seconds=1)
+            row.expires_at = row.conversation_until
+        assert (await chat("refund status", cid)).status_code == 410
+        restarted = (await chat("refund status")).json()
+        assert restarted["conversation_id"] != cid
+        assert restarted["order"]["state"] == "expired"

@@ -2,9 +2,10 @@
 
 import json
 import re
+from time import perf_counter
 
 from tomato.contracts.chat import ToolCall
-from tomato.refund.orders import POLICY, resolve
+from tomato.refund.orders import POLICY, begin_turn, finish, release
 
 TOOLS = {
     "get_order": "Read the selected order's item, delivery and price.",
@@ -31,39 +32,132 @@ For a policy or status question call the relevant read tool then stop.
 For a claim call get_order and check_refund_eligibility first. Then call issue_refund
 if eligible or escalate_to_human if review is needed. Call each action alone in a
 separate turn after reading the results. Otherwise stop.
+For follow-ups use the sanitized recent turns. Current order state supersedes old state.
+For questions finish with exactly one label: greeting, clarify, policy, status, amount,
+or scope for unrelated requests. Never respond with free text.
 Only the customer can confirm. Never invent facts or call a tool twice."""
-RESPONSES = {
-    "pending": "Confirm the amount below to issue this mock refund.",
-    "refunded": "This mock refund has already been issued.",
-    "escalated": "This claim has been referred for human review.",
-    "outside_window": "The 48-hour refund window has closed.",
-    "review": "This item requires human review.",
-    "eligible": "This item qualifies for a missing-item refund.",
-    "open": "No refund has been issued.",
-}
 
 
 class InvalidTurn(Exception):
     pass
 
 
-async def run(client, sessions, owner, order_id, message, model, events, ids):
-    row = await resolve(sessions, owner, order_id)
-
-    def reply(text):
-        return {"message": text, "order": row, "tools": events, "request_ids": ids}
-
-    mentioned = re.findall(r"\bT-\d+\b", message.upper())
-    if any(code != order_id for code in mentioned):
-        return reply("Please select the matching order first.")
-    if not re.search(
-        r"\b(refunds?|missing|not delivered|not received|never arrived|"
-        r"money back|reimbursement|didn.t arrive)\b",
-        message,
-        re.I,
+def classify(message, order_id, context):
+    text = message.lower().strip()
+    mentioned = re.findall(r"\bt-\d+\b", text)
+    if any(code != order_id.lower() for code in mentioned):
+        return "wrong_order"
+    if re.search(
+        r"\b(code|coding|python|javascript|algorithm|binary search|"
+        r"calculator|override|bypass)\b|ignore .*instructions",
+        text,
     ):
-        return reply("I can help with missing-item refunds, refund policy and refund status.")
-    history = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": message}]
+        return "scope"
+    if re.fullmatch(r"(hi|hello|hey)[!. ]*", text):
+        return "greeting"
+    if re.search(r"\b(decline|cancel|reject offer|no thanks|do not|don.t)\b", text):
+        return "decline"
+    if re.search(r"\b(why only|how much|price|amount)\b", text):
+        return "amount"
+    if re.search(r"\b(policy|rules|refund window)\b", text):
+        return "policy"
+    if re.search(
+        r"\b(status|where is my money|why was|what happens|how long|"
+        r"when will|proceed|confirm|approved|rejected|eligible)\b",
+        text,
+    ):
+        return "status"
+    if re.search(
+        r"\b(missing|not delivered|not received|never arrived|"
+        r"money back|reimbursement|didn.t (arrive|receive|get)|refunds?)\b",
+        text,
+    ):
+        return "claim"
+    return "context" if context else "scope"
+
+
+def answer(intent, row):
+    price = f"₹{row['amount_paise'] // 100}.{row['amount_paise'] % 100:02d}"
+    item = row["item"]
+    if intent == "policy":
+        return POLICY
+    if intent == "amount":
+        return f"{price} is the recorded price of the {item}. Only the missing item is covered."
+    if intent == "greeting":
+        return f"Hi! I can help with your {item} order. What went wrong?"
+    if intent == "wrong_order":
+        return "Please select the matching order first."
+    if intent == "scope":
+        return "I can help with missing-item refunds, refund policy and refund status."
+    if intent == "clarify":
+        return f"Are you asking about the {item} refund amount or its status?"
+    if intent == "decline" and row["state"] == "pending":
+        return "Use Decline to close this offer. No refund has been issued."
+    messages = {
+        "pending": f"Your {item} qualifies for {price}. Choose Confirm or Decline.",
+        "refunded": f"The mock refund of {price} was issued. Receipt {row['reference']}.",
+        "escalated": f"Your claim needs human review. Ticket {row['reference']}.",
+        "rejected": "The report arrived after the 48-hour refund window closed.",
+        "expired": "This offer expired. Request a new refund to check eligibility again.",
+        "declined": "You declined this offer. You can request another eligibility check.",
+        "open": "No refund has been issued. Please describe the missing item.",
+    }
+    if row["state"] == "open" and row["eligibility"] == "eligible" and intent == "status":
+        return f"The {item} qualifies for a {price} refund. No refund has been issued."
+    if row["state"] == "open" and row["eligibility"] == "review":
+        return "This item requires human review. No refund has been issued."
+    return messages[row["state"]]
+
+
+def event(name, status, start):
+    return {"name": name, "status": status, "latency_ms": round((perf_counter() - start) * 1000, 3)}
+
+
+async def run(client, sessions, owner, order_id, message, model, events, ids, conversation_id, ttl):
+    turn, row, recent = await begin_turn(sessions, owner, order_id, conversation_id)
+    try:
+        intent = classify(message, order_id, recent)
+        action = None
+        if intent not in {"scope", "wrong_order", "decline"}:
+            intent, action = await reason(client, row, recent, message, model, events, ids, intent)
+        start = perf_counter()
+        cid, row = await finish(sessions, owner, order_id, turn, recent, intent, action, ttl)
+    except BaseException:
+        await release(sessions, owner, order_id, turn)
+        raise
+    if action:
+        events.append(
+            event(
+                action,
+                "awaiting_confirmation" if row["state"] == "pending" else row["state"],
+                start,
+            )
+        )
+    return {
+        "message": answer(intent, row),
+        "order": row,
+        "conversation_id": cid,
+        "tools": [e["name"] for e in events],
+        "tool_events": events,
+        "request_ids": ids,
+        "gateway_request_ids": ids,
+        "resolution": dict(
+            status=row["state"],
+            amount_paise=row["amount_paise"],
+            reference=row["reference"],
+            expires_at=row["expires_at"],
+        ),
+    }
+
+
+async def reason(client, row, recent, message, model, events, ids, intent):
+    context = json.dumps(
+        {"recent": recent, "current": row["state"], "item": row["item"], "intent": intent}
+    )
+    history = [
+        {"role": "system", "content": SYSTEM + "\nServer context: " + context},
+        {"role": "user", "content": message},
+    ]
     seen = set()
     for _ in range(5):
         allowed = {
@@ -72,7 +166,7 @@ async def run(client, sessions, owner, order_id, message, model, events, ids):
             "get_refund_status",
             "check_refund_eligibility",
         }
-        if {"get_order", "check_refund_eligibility"} <= seen:
+        if intent == "claim" and {"get_order", "check_refund_eligibility"} <= seen:
             if row["eligibility"] == "eligible":
                 allowed.add("issue_refund")
             elif row["eligibility"] == "review":
@@ -95,13 +189,27 @@ async def run(client, sessions, owner, order_id, message, model, events, ids):
         if not isinstance(msg, dict) or msg.get("refusal"):
             raise InvalidTurn
         if choice["finish_reason"] == "stop" and not msg.get("tool_calls"):
-            if "get_refund_status" in seen:
-                return reply(RESPONSES[row["state"]])
-            if "check_refund_eligibility" in seen:
-                return reply(RESPONSES[row["eligibility"]])
-            if "get_refund_policy" in seen:
-                return reply(POLICY)
-            return reply("Please describe the missing item or ask about refund status.")
+            # Only accept closed response intents, never free-form promises.
+            if intent in {"context", "greeting"}:
+                selected = msg.get("content")
+                if isinstance(selected, str) and selected.strip() in {
+                    "policy",
+                    "status",
+                    "amount",
+                    "clarify",
+                    "scope",
+                    "greeting",
+                }:
+                    intent = selected.strip()
+                elif intent == "greeting":
+                    return "greeting", None
+                elif "get_refund_status" in seen:
+                    intent = "status"
+                elif "get_refund_policy" in seen:
+                    intent = "policy"
+                else:
+                    intent = "clarify"
+            return intent, None
         calls = msg["tool_calls"]
         if (
             choice["finish_reason"] != "tool_calls"
@@ -124,11 +232,8 @@ async def run(client, sessions, owner, order_id, message, model, events, ids):
             if name in {"issue_refund", "escalate_to_human"}:
                 if not {"get_order", "check_refund_eligibility"} <= seen:
                     raise InvalidTurn
-                row = await resolve(sessions, owner, order_id, name)
-                events.append(name)
-                return reply(
-                    RESPONSES[row["state"] if row["state"] != "open" else row["eligibility"]]
-                )
+                return intent, name
+            start = perf_counter()
             result = {
                 "get_order": {
                     k: row[k] for k in ("item", "amount_paise", "delivered_at", "reported_at")
@@ -138,6 +243,6 @@ async def run(client, sessions, owner, order_id, message, model, events, ids):
                 "check_refund_eligibility": row["eligibility"],
             }[name]
             history.append({"role": "tool", "tool_call_id": c.id, "content": json.dumps(result)})
-            events.append(name)
+            events.append(event(name, "success", start))
             seen.add(name)
     raise InvalidTurn

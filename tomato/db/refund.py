@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, DateTime, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from tomato.db.models import Base
@@ -14,7 +15,7 @@ class RefundOrder(Base):
     __table_args__ = (
         CheckConstraint("amount > 0", name="ck_refund_amount"),
         CheckConstraint(
-            "state in ('open','pending','refunded','escalated')", name="ck_refund_state"
+            "state in ('open','pending','refunded','escalated','declined')", name="ck_refund_state"
         ),
     )
     id: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -29,3 +30,8 @@ class RefundOrder(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     quoted_amount: Mapped[int | None]
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    conversation_id: Mapped[UUID | None] = mapped_column(unique=True)
+    conversation_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    history: Mapped[list | None] = mapped_column(JSONB)
+    turn_id: Mapped[UUID | None]
+    turn_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
