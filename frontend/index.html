@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tomato · Gateway console</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
-<body><header><strong><i></i>Tomato</strong><span>Gateway console</span><button hidden id="logout">Sign out</button></header>
-<form id="login"><h1>Operator sign in</h1><p>Use the control plane admin token. Refreshing clears this session.</p>
-<label>Admin token<input type="password" required autocomplete="off" id="token"></label><button class="primary">Connect</button></form>
-<div id="notice" role="alert"></div>
-<div id="shell" hidden><nav></nav><main><div class="bar"><h1></h1><select id="scope" aria-label="Team scope"></select><button id="refresh">Refresh</button></div>
-<section id="page"></section></main></div><dialog><form method="dialog"><button>Close</button></form><article></article></dialog></body></html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Tomato · AI Gateway</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
