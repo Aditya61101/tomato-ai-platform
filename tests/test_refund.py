@@ -39,6 +39,7 @@ def test_policy(amount, verified, hours, expected):
 @pytest.mark.database
 async def test_refund_workflow(database):
     config = Settings(
+        refund_demo_enabled=False,
         _env_file=None,
         database_url=database["database_url"],
         refund_asha_token="a" * 32,
@@ -109,6 +110,9 @@ async def test_refund_workflow(database):
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
     ):
         assert (await client.get("/refund/orders")).status_code == 401
+        assert (
+            await client.post("/refund/demo/session", json={"persona": "asha"})
+        ).status_code == 404
         client.headers["Authorization"] = "Bearer " + "a" * 32
 
         async def chat(order="T-101", message="missing item"):
@@ -271,3 +275,60 @@ async def test_refund_conversation(database):
         restarted = (await chat("refund status")).json()
         assert restarted["conversation_id"] != cid
         assert restarted["order"]["state"] == "expired"
+
+
+@pytest.mark.database
+async def test_demo_isolation(database):
+    from tomato.refund.demo import identity
+    from tomato.refund.orders import begin_turn, finish
+
+    config = Settings(
+        _env_file=None,
+        database_url=database["database_url"],
+        refund_demo_enabled=True,
+        refund_asha_token="a" * 32,
+        refund_kabir_token="b" * 32,
+        refund_team_api_key="team",
+    )
+    app = create_app(config)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+
+        async def start(persona):
+            res = await client.post("/refund/demo/session", json={"persona": persona})
+            assert res.headers["cache-control"] == "no-store"
+            return res.json()["token"]
+
+        one, two = await asyncio.gather(start("asha"), start("asha"))
+        assert one != two
+        owner = identity(one)
+        sessions = app.state.sessions
+        turn, _, history = await begin_turn(sessions, owner, "T-101", None)
+        cid, row = await finish(
+            sessions, owner, "T-101", turn, history, "claim", "issue_refund", 1800
+        )
+        payload = {"order_id": "T-101", "reference": row["reference"]}
+        client.headers["Authorization"] = "Bearer " + two
+        assert (await client.post("/refund/confirm", json=payload)).status_code == 409
+        body = {"order_id": "T-101", "conversation_id": str(cid), "message": "write code"}
+        assert (await client.post("/refund/chat", json=body)).status_code == 404
+        client.headers["Authorization"] = "Bearer " + one
+        assert (await client.post("/refund/confirm", json=payload)).json()["state"] == "refunded"
+        for token in [two, "a" * 32]:
+            client.headers["Authorization"] = "Bearer " + token
+            assert (await client.get("/refund/orders")).json()[0]["state"] == "open"
+        client.headers["Authorization"] = "Bearer " + await start("kabir")
+        assert (await client.post("/refund/confirm", json=payload)).status_code == 404
+        async with sessions.begin() as db:
+            await db.execute(
+                update(RefundOrder)
+                .where(RefundOrder.owner == owner)
+                .values(reported_at=datetime.now(UTC) - timedelta(hours=1))
+            )
+        client.headers["Authorization"] = "Bearer " + one
+        assert (await client.get("/refund/orders")).status_code == 401
+        await start("asha")
+        async with sessions() as db:
+            assert await db.get(RefundOrder, owner[:11] + "T-101") is None

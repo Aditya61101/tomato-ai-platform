@@ -153,3 +153,15 @@ Success retains message, order, tools and request_ids. Additional fields include
 POST /refund/decline accepts the same authenticated order_id and reference as /refund/confirm. Display separate Confirm and Decline controls only on pending offers. Chat text alone never commits either decision. Both endpoints return the order directly. Repeating the same decision on the current reference is idempotent. The opposite decision, an expired offer or a superseded reference returns 409. A new claim after decline or expiry can produce a different offer. A chat session expiring does not cancel or extend a quote.
 
 Order states are open, pending, declined, expired, rejected, escalated and refunded. Expired and rejected are computed when reading the record. A reference is not a credential. Always authenticate independently.
+
+## Phase 5B · Customer demo
+
+After Phase 5A migrations, set `REFUND_DEMO_ENABLED=true` and recreate the refund container. Keep the existing team key and legacy customer secrets configured server-side. No additional migration is needed.
+
+When enabled, unauthenticated `POST /refund/demo/session` accepts exactly `{"persona":"asha"}` or `{"persona":"kabir"}` and returns a no-store JSON response containing `token` and UTC `expires_at`. The endpoint is absent by default. Use the temporary bearer only on the refund service. Each selection creates a fresh synthetic customer scope with the same display order numbers. The service checks expiry on admission. Switching customers discards the client credential. The previous token remains valid for up to 30 minutes from creation.
+
+The service stores a 32-character digest of a random 256-bit token in the existing owner field. Demo orders use an internal key prefix and the existing five-character order number. All reads and locked mutations require the full owner. The two original named customers retain their original rows. The demo reserves 32-character owners and uses the immutable sample report timestamp as creation time. Revisit both conventions before adding real customers. Issuance is serialized with a PostgreSQL transaction advisory lock. New sessions remove demo rows older than 32 minutes, leaving time for in-flight turns. Without further issuance expired rows remain inaccessible until cleanup. Capacity is bounded at 4,000 demo rows with a conservative four-row admission check (429).
+
+This endpoint grants access to a shared paid gateway team. Set restrictive team budgets and key RPM, rate-limit issuance at public ingress and keep /admin protected. Session isolation covers orders, conversations and decisions. Shared team spend and capacity can affect other visitors.
+
+Verification used isolated PostgreSQL 16.2 with the refund table created from ORM metadata. Eight refund tests passed including concurrent same-persona creation, foreign conversation and confirmation rejection, legacy order preservation, expiry, cleanup and disabled issuance. A Chromium smoke test through Vite and Uvicorn verified a refund followed by a fresh open order at 390 and 1440 pixels with a simulated gateway. The full platform suite and paid providers were outside this run.

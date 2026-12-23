@@ -66,7 +66,7 @@ def view(row, now):
     if state in {"open", "expired"} and decision(row, now) == "outside_window":
         state = "rejected"
     return dict(
-        order_id=row.id,
+        order_id=row.id[-5:],
         item=row.item,
         amount_paise=row.amount,
         reported_at=row.reported_at.isoformat(),
@@ -90,6 +90,8 @@ async def catalog(sessions, owner):
 
 
 async def locked(db, owner, order_id):
+    if len(owner) == 32:
+        order_id = owner[:11] + order_id
     row = await db.scalar(
         select(RefundOrder)
         .where(RefundOrder.id == order_id, RefundOrder.owner == owner)

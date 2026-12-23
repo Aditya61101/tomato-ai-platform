@@ -1,7 +1,7 @@
 import asyncio
 import hmac
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from tomato.db.refund import RefundOrder
 from tomato.refund.agent import InvalidTurn, run
+from tomato.refund.demo import authenticate, create_session
 from tomato.refund.orders import catalog, resolve, seed
 
 
@@ -26,8 +27,14 @@ class Settings(BaseSettings):
     refund_team_api_key: SecretStr = Field(min_length=1)
     refund_asha_token: SecretStr = Field(min_length=24)
     refund_kabir_token: SecretStr = Field(min_length=24)
+    refund_demo_enabled: bool = False
     refund_model: str = "auto"
     refund_conversation_ttl_seconds: int = Field(default=1800, ge=120, le=86400)
+
+
+class Demo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    persona: Literal["asha", "kabir"]
 
 
 class Selection(BaseModel):
@@ -81,12 +88,21 @@ def create_app(settings: Settings | None = None, transport=None):
 
     app = FastAPI(title="Tomato mock refund service", lifespan=lifespan)
 
-    def customer(
+    if config.refund_demo_enabled:
+
+        @app.post("/refund/demo/session")
+        async def demo(body: Demo):
+            result = await create_session(app.state.sessions, body.persona)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    async def customer(
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
     ):
         for name, secret in customers.items():
             if auth and hmac.compare_digest(auth.credentials.encode(), secret.encode()):
                 return name
+        if config.refund_demo_enabled and auth and auth.credentials.startswith("demo_"):
+            return await authenticate(app.state.sessions, auth.credentials)
         raise HTTPException(401, "Invalid demo customer token")
 
     actor = Annotated[str, Depends(customer)]
