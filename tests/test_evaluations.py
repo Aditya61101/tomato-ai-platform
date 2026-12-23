@@ -21,7 +21,7 @@ from tomato.control.app import ControlSettings
 from tomato.control.app import create_app as control_app
 from tomato.db.evaluation import EvaluationCell, EvaluationRun
 from tomato.evaluation_reports import comparison
-from tomato.evaluation_scoring import score
+from tomato.evaluation_scoring import score, score_reason
 from tomato.evaluation_worker import GROUP, STREAM, EvaluationWorker
 from tomato.evaluations import claim, complete_cell, recover
 from tomato.gateway.app import create_app as gateway_app
@@ -183,6 +183,7 @@ async def test_full_comparison_and_isolation(environment):
             for row in rows
         )
         assert all(row["accounting"]["confirmed_attempts"] == 1 for row in rows)
+        assert all((row["score_reason"] == "matched") == row["correct"] for row in rows)
         assert all(
             row["correct"]
             for row in rows
@@ -486,3 +487,21 @@ def test_comparison_counts_failed_cost_and_all_expected_cases():
     assert summary.average_confirmed_inr == Decimal("0.000015")
     assert summary.unconfirmed_attempts == summary.outstanding_attempts == 1
     assert summary.p50_latency_ms == 20 and summary.p95_latency_ms == 29
+
+
+def test_sanitized_score_reasons():
+    case = SimpleNamespace(
+        evaluator_type="json_field_equals",
+        expected=True,
+        evaluator_config=SimpleNamespace(path=["x"]),
+    )
+    assert score_reason(case, None, refusal="private") == "provider_refusal"
+    assert score_reason(case, "", "length") == "output_truncated"
+    assert score_reason(case, "", "content_filter") == "incomplete_output"
+    assert score_reason(case, "") == "empty_output"
+    assert score_reason(case, "x" * 32769) == "output_too_large"
+    assert score_reason(case, "{") == "invalid_json"
+    assert score_reason(case, "{}") == "missing_field"
+    assert score_reason(case, '{"x":1}') == "type_mismatch"
+    assert score_reason(case, '{"x":false}') == "value_mismatch"
+    assert score_reason(case, '{"x":true}') == "matched"

@@ -40,17 +40,21 @@ def equal_json(left, right) -> bool:
     return left == right
 
 
-def score(case: EvaluationCase, output: str | None) -> bool:
-    if (
-        not output
-        or not output.strip()
-        or len(output.encode("utf-8", errors="surrogatepass")) > 32_768
-    ):
-        return False
+def score_reason(case: EvaluationCase, output: str | None, finish="stop", refusal=None) -> str:
+    if refusal:
+        return "provider_refusal"
+    if finish == "length":
+        return "output_truncated"
+    if finish != "stop":
+        return "incomplete_output"
+    if not isinstance(output, str) or not output.strip():
+        return "empty_output"
+    if len(output.encode("utf-8", errors="surrogatepass")) > 32_768:
+        return "output_too_large"
     if case.evaluator_type == "exact_match":
-        return output == case.expected
+        return "matched" if output == case.expected else "value_mismatch"
     if case.evaluator_type == "normalized_exact_match":
-        return normalize(output) == normalize(case.expected)
+        return "matched" if normalize(output) == normalize(case.expected) else "value_mismatch"
     try:
         selected = json.loads(
             output,
@@ -62,8 +66,16 @@ def score(case: EvaluationCase, output: str | None) -> bool:
             if (isinstance(segment, str) and not isinstance(selected, dict)) or (
                 isinstance(segment, int) and not isinstance(selected, list)
             ):
-                return False
+                return "type_mismatch"
             selected = selected[segment]
-        return equal_json(selected, case.expected)
-    except (ValueError, KeyError, IndexError, RecursionError):
-        return False
+        if type(selected) is not type(case.expected):
+            return "type_mismatch"
+        return "matched" if equal_json(selected, case.expected) else "value_mismatch"
+    except (KeyError, IndexError):
+        return "missing_field"
+    except (ValueError, RecursionError):
+        return "invalid_json"
+
+
+def score(case: EvaluationCase, output: str | None) -> bool:
+    return score_reason(case, output) == "matched"

@@ -86,6 +86,7 @@ class CellView(BaseModel):
     status: CellStatus
     request_id: str
     correct: bool | None
+    score_reason: str | None = None
     failure: str | None
     latency_ms: float | None
     started_at: datetime | None

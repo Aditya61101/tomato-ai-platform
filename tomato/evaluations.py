@@ -260,7 +260,15 @@ async def accept_dispatch(session, cell_id, lease_id):
     return run, cell, stamp
 
 
-async def complete_cell(session, cell_id, lease_id, *, correct, failure, uncertain, latency):
+async def continue_run(session, run_id):
+    run = await run_lock(session, run_id)
+    if run and run.status == "running":
+        run.next_dispatch_at = await now(session)
+
+
+async def complete_cell(
+    session, cell_id, lease_id, *, correct, failure, uncertain, latency, score_reason=None
+):
     run, cell = await lock_cell(session, cell_id)
     stamp = await now(session)
     if (
@@ -280,6 +288,7 @@ async def complete_cell(session, cell_id, lease_id, *, correct, failure, uncerta
         cell.status = "scored" if correct is not None else "failed"
         cell.failure = failure
         cell.correct = correct
+        cell.score_reason = score_reason if correct is not None else None
     cell.completed_at = stamp
     cell.latency_ms = latency
     cell.lease_until = cell.lease_id = None

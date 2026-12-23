@@ -87,6 +87,7 @@ class EvaluationCell(Base):
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     execution: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     correct: Mapped[bool | None]
+    score_reason: Mapped[str | None] = mapped_column(String(32))
     failure: Mapped[str | None] = mapped_column(String(64))
     latency_ms: Mapped[float | None]
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

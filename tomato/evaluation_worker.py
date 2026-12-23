@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import signal
+import socket
 import sys
 from time import perf_counter
 from uuid import UUID, uuid4
@@ -13,14 +14,22 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from tomato.config import EvaluationSettings
 from tomato.db.evaluation import EvaluationRun
-from tomato.evaluation_scoring import score
-from tomato.evaluations import HEARTBEAT, claim, complete_cell, due_runs, recover
+from tomato.evaluation_scoring import score_reason
+from tomato.evaluations import (
+    HEARTBEAT,
+    claim,
+    complete_cell,
+    continue_run,
+    due_runs,
+    recover,
+)
 from tomato.gateway.providers.transport import read_limited
 from tomato.runtime import ApiError, open_resources
 
 STREAM = "tomato:phase4:evaluations"
 GROUP = "tomato-evaluation-workers"
 LOG = logging.getLogger(__name__)
+INSTANCE_HEARTBEAT = f"{HEARTBEAT}:{socket.gethostname()}"
 RESPONSE_LIMIT = 256 * 1024
 
 
@@ -42,6 +51,7 @@ class EvaluationWorker:
 
     async def execute(self, cell_id, lease_id, case):
         started = perf_counter()
+        reason = None
         correct, failure, uncertain = None, None, False
         try:
             async with (
@@ -71,12 +81,10 @@ class EvaluationWorker:
                     data = json.loads(await read_limited(response, RESPONSE_LIMIT))
                     choice = data["choices"][0]
                     content = choice["message"].get("content")
-                    correct = (
-                        isinstance(content, str)
-                        and choice["finish_reason"] == "stop"
-                        and not choice["message"].get("refusal")
-                        and score(case, content)
+                    reason = score_reason(
+                        case, content, choice["finish_reason"], choice["message"].get("refusal")
                     )
+                    correct = reason == "matched"
         except (TimeoutError, httpx.HTTPError):
             uncertain, failure = True, "evaluation_gateway_interrupted"
         except (
@@ -97,6 +105,7 @@ class EvaluationWorker:
                     cell_id,
                     lease_id,
                     correct=correct,
+                    score_reason=reason,
                     failure=failure,
                     uncertain=uncertain,
                     latency=latency,
@@ -123,6 +132,9 @@ class EvaluationWorker:
                 for job in jobs:
                     tasks.create_task(self.execute(*job))
         # The database retains unclaimed work and lease recovery even after stream trimming.
+        if run_id is not None and jobs:
+            async with self.resources.sessions.begin() as session:
+                await continue_run(session, run_id)
         async with self.resources.redis.pipeline(transaction=True) as pipe:
             pipe.xack(STREAM, GROUP, stream_id)
             pipe.xdel(STREAM, stream_id)
@@ -135,7 +147,9 @@ class EvaluationWorker:
         redis = self.resources.redis
         for run_id in pending:
             await redis.xadd(STREAM, {"run_id": str(run_id)}, maxlen=1024)
-        await redis.set(HEARTBEAT, "ready", ex=self.settings.evaluation_request_seconds + 30)
+        ttl = self.settings.evaluation_request_seconds + 30
+        await redis.set(INSTANCE_HEARTBEAT, self.consumer, ex=ttl)
+        await redis.set(HEARTBEAT, "ready", ex=ttl)
         claimed = await redis.xautoclaim(
             STREAM,
             GROUP,
@@ -196,7 +210,7 @@ async def main():
                 await session.execute(select(EvaluationRun.id).limit(0))
                 await resources.redis.ping()
                 response = await client.get("/internal/evaluations/models")
-                if not response.is_success or not await resources.redis.exists(HEARTBEAT):
+                if not response.is_success or not await resources.redis.exists(INSTANCE_HEARTBEAT):
                     raise SystemExit("Evaluation worker or gateway is unready.")
             return
         stop = asyncio.Event()
