@@ -892,7 +892,7 @@ async def test_chaos_and_open_breaker_have_no_reservations(stack):
         assert called(providers) == 2
 
 
-async def test_trace_pending_retry_redelivery_and_summary_metrics(stack, monkeypatch):
+async def test_trace_pending_retry_redelivery_and_summary_metrics(stack, monkeypatch, caplog):
     stream, dead = f"test:trace:{uuid4().hex}", f"test:dead:{uuid4().hex}"
     monkeypatch.setattr(publisher, "STREAM", stream)
     monkeypatch.setattr(worker, "STREAM", stream)
@@ -942,9 +942,10 @@ async def test_trace_pending_retry_redelivery_and_summary_metrics(stack, monkeyp
                 assert (await redis.xpending(stream, worker.GROUP))["pending"] == 2
                 monkeypatch.setattr(trace_worker, "persist", persist)
                 await redis.xadd(stream, {"event": raw})
-                await redis.xadd(
-                    stream, {"event": json.dumps({"unsafe": "not copied to dead letter"})}
-                )
+                incompatible = json.loads(raw)
+                incompatible["details"]["private-field@example.test"] = "private event value"
+                await redis.xadd(stream, {"event": json.dumps(incompatible)})
+                await redis.xadd(stream, {"event": "{private event value"})
                 # Check the server's idle clock before attempting recovery exactly once.
                 pending_ids = {stream_id for stream_id, _ in entries}
                 claim_idle_ms = int(config.trace_claim_idle_seconds * 1000)
@@ -969,8 +970,19 @@ async def test_trace_pending_retry_redelivery_and_summary_metrics(stack, monkeyp
                     )
                 await trace_worker.once()
                 assert await redis.xpending_range(stream, worker.GROUP, "-", "+", 4) == []
-                dead_item = (await redis.xrange(dead))[0][1]
-                assert set(dead_item) == {b"source_id", b"reason"}
+                dead_entries = await redis.xrange(dead)
+                assert (await redis.xinfo_stream(dead))["entries-added"] == 2
+                assert [item[b"diagnostic"] for _, item in dead_entries] == [
+                    b"unexpected_field",
+                    b"invalid_json",
+                ]
+                for _, item in dead_entries:
+                    assert set(item) == {b"source_id", b"reason", b"diagnostic"}
+                    assert item[b"reason"] == b"invalid_event"
+                assert "diagnostic=unexpected_field" in caplog.text
+                assert "diagnostic=invalid_json" in caplog.text
+                assert "private-field@example.test" not in caplog.text
+                assert "private event value" not in caplog.text
                 request_id = response.headers["x-request-id"]
                 detail = (
                     await admin.get(f"/admin/traces/{request_id}", params={"team_id": team})

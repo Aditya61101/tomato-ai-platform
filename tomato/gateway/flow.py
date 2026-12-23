@@ -85,6 +85,7 @@ class RequestFlow:
         embedding: AzureEmbedding | None,
         *,
         opt_out: bool,
+        prompt_version: str | None = None,
     ):
         self.execution = execution
         self.request = request
@@ -128,7 +129,7 @@ class RequestFlow:
                 len(message.content.encode("utf-8", errors="surrogatepass"))
                 <= execution.settings.cache_max_embedding_input_bytes
             ):
-                self.key = identify(execution, message.content)
+                self.key = identify(execution, message.content, prompt_version)
             reason = None if self.key else "unsupported_intent"
         if reason:
             self.bypass(reason)

@@ -49,9 +49,23 @@ The full Phase 2 non-live suite passed **129 tests** with both integration servi
 
 The latest non-live suite passed **198 tests** with real PostgreSQL/pgvector, a separate Redis instance and mocked providers. Five paid cases were deselected. The operator reported a successful live Phase 3 verification after the timeout fix. Real Azure calibration selected 0.80, with 12/15 held-out equivalent pairs accepted and zero held-out wrong hits. The operator verified an embedding-only billed hit and repeated all 12 live checks at threshold 0.80; the near-neighbor was rejected by the verifier and all attempts were confirmed. [Phase 3 evidence and PowerShell commands](reports/PHASE_3_REPORT.md)
 
+## Phase 4 Turn 1 verification
+
+| Check | Evidence |
+| --- | --- |
+| Prompt registry and promotion | Real PostgreSQL tests verify concurrent immutable numbering, tenant scoping, same-prompt production constraints, expected-current conflicts, rollback and in-flight version pinning. |
+| Rendering and invocation | Unit and service-boundary tests verify bounded single-pass rendering, guardrails after substitution, scoped cache hits, one RPM admission across fallback, budget enforcement, SSE cancellation and sanitized persisted trace metadata. |
+| Immutable datasets | Tests verify concurrent snapshots, bounded cases and evaluator paths, PII rejection, and repeatable seeding with 16 synthetic labels. |
+| Migration | A populated disposable database round trip preserves Phase 3 team, key, trace, cache and durable accounting data. |
+
+The operator verified the Turn 1 registry against Azure OpenAI. All 14 checks passed, including production promotion and rollback. Three matched responses had confirmed charges totaling INR 0.1094375. [Phase 4 report and PowerShell walkthrough](reports/PHASE_4_REPORT.md)
+
+## Phase 4 Turn 2 verification
+
+The evaluation path compares immutable versions across explicit model aliases, including the 64-cell refund fixture. The complete non-live suite passed 253 tests with mocked providers, PostgreSQL with pgvector and isolated Redis. Compose worker readiness and the populated migration round trip also passed. The operator's eight-cell smoke rerun and 64-cell Azure OpenAI and Gemini comparison passed trace and accounting checks. The full run scored 55/64 correctly with INR 1.399865 in confirmed charges. [Phase 4 report](reports/PHASE_4_REPORT.md#turn-2-live-evaluation)
+
 ## Later milestones
 
-- Compare two prompt versions and two models on a fixed dataset and promote a version without redeployment.
 - Display request and attempt traces, p50/p95 latency, error rate and team spend in the admin dashboard.
 - Demonstrate refund resolution with all generation calls going through the gateway.
 - Publish the hardware, traffic generator, provider baseline and method alongside the 50-stream overhead measurement.
@@ -71,7 +85,7 @@ The latest non-live suite passed **198 tests** with real PostgreSQL/pgvector, a 
 | AI usage log | [AI usage log](AI_USAGE_LOG.md). Update as later phases are verified. |
 | Test login or restricted demo access | Pending Phase 5. Verify intentionally restricted access from outside the development environment. |
 | Required endpoints and tool names | [Chat and evaluator contracts](API_CONTRACTS.md#mandatory-evaluator-contracts) verified locally. Verify required refund tool names when M8 lands and check the deployed contracts at submission. |
-| Mandatory M1–M8 | M1–M3 have local and provider evidence as documented. M4–M5 have local infrastructure evidence and operator-reported Phase 3 live verification. M7 backend is verified locally. M6, the M7 dashboard and M8 remain pending. |
+| Mandatory M1–M8 | M1–M3 have local and provider evidence as documented. M4–M5 have local infrastructure evidence and operator-reported Phase 3 live verification. M6 has local registry and evaluation evidence and an operator-verified live two-version, two-model comparison. The M7 dashboard and M8 remain pending. |
 | Live deployment and incognito check | Pending Phase 5 deployment and anonymous browser verification. |
 | Mobile usability | Pending Phase 5 UI and checks. |
 | Final load-test results | Pending G2. Publish the baseline, reproducible workload and measured p95 gateway overhead. |

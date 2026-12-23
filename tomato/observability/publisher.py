@@ -91,7 +91,22 @@ class TraceMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+        prompt_run = (
+            scope.get("method") == "POST"
+            and path.startswith("/v1/prompts/")
+            and path.endswith("/run")
+            and path.count("/") == 4
+        )
+        evaluation = (
+            scope.get("method") == "POST"
+            and path.startswith("/internal/evaluations/cells/")
+            and path.count("/") == 4
+        )
+        if path != "/v1/chat/completions" and not prompt_run and not evaluation:
             await self.app(scope, receive, send)
             return
         state = scope.setdefault("state", {})

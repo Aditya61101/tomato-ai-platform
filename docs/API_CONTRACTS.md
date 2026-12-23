@@ -62,3 +62,67 @@ Trace details carry cache outcome, lookup time, semantic similarity, cached rout
 An embedding connection timeout uses the sanitized `connect_timeout` failure code. Other connection-establishment errors use `transport`. Both release the embedding reservation and mark the cache lookup `embedding_unavailable`. The trace retains the existing attempt fields, and earlier records keep their recorded failure codes.
 
 Both services expose `GET /healthz` for liveness and `GET /readyz` for connectivity and table readiness. Readiness verifies PostgreSQL and Redis without calling paid providers.
+
+## Registered prompt invocation
+
+`POST /v1/prompts/{prompt_identifier}/run` uses the same team bearer key, generated `X-Request-ID`, completion response, SSE and errors as chat completions. Team ownership comes from authentication. The request takes the existing chat options alongside `version` and `variables`. `model` defaults to `"auto"` and `version` defaults to `"production"`. Supply a positive JSON integer to pin a version. The request rejects caller-provided `messages`, team IDs and extra fields. Applications can supply compatible tool definitions. Any tool execution remains the application's responsibility.
+
+```json
+{"model":"auto","version":"production","variables":{"complaint":"One item was missing."},"stream":false}
+```
+
+A valid request consumes one RPM admission even when version resolution or rendering fails. The gateway resolves the selected version once through a team-scoped PostgreSQL read. Promotions affect subsequent reads. Missing or foreign prompts and missing explicit versions return HTTP 404. A known prompt with no production version returns HTTP 409 with `production_version_missing`. Invalid arguments return HTTP 400. The gateway applies the same guardrails, generation budgets, routing, fallback and cancellation handling after rendering. Cache eligibility is unchanged. For eligible single-user prompts the compatibility key includes both the prompt and resolved version UUIDs.
+
+Persisted trace details for a resolved invocation include `prompt.prompt_id`, `prompt.version_id`, `prompt.version` and `prompt.resolution` (`production` or `explicit`). The trace omits the identifier string, template, rendered messages and variable values.
+
+## Prompt and dataset administration
+
+All routes below use the existing admin bearer token and start with `/admin/teams/{team_id}`. Registry identifiers must start with a lowercase ASCII letter and contain at most 64 lowercase letters, digits, underscores or hyphens. The identifier is unique within the owning team's resource collection. Foreign object IDs return HTTP 404. List responses have `items` and `next_offset` and accept `limit` (1–100, default 25) and `offset` (0–10,000).
+
+| Method and suffix | Request or result |
+| --- | --- |
+| `POST /prompts`, `GET /prompts` | Create with `identifier`, `name` and optional `description` or list the team's prompts. Creation returns HTTP 201. |
+| `GET /prompts/{prompt_id}` | Metadata and nullable `production_version`. |
+| `POST /prompts/{prompt_id}/versions` | Create immutable version with `messages`, `variables` and optional `description`. Returns HTTP 201. |
+| `GET /prompts/{prompt_id}/versions`, `GET /prompts/{prompt_id}/versions/{version}` | List versions or read a numbered version. |
+| `GET /prompts/{prompt_id}/production` | Return the promoted version or HTTP 409 if missing. |
+| `POST /prompts/{prompt_id}/preview` | Render `version` and `variables` locally. Returns ordered messages. Preview skips provider calls and gateway guardrails. |
+| `POST /prompts/{prompt_id}/promote` | Set `version` as production. Use `expected_current_version` for a compare-and-set, including explicit null for an unset pointer. A stale expectation returns HTTP 409 with `promotion_conflict`. Omit it for an unconditional promotion. Promoting the active version again is a no-op after the expectation is checked. Rollback promotes an older version through the same endpoint. |
+| `GET /prompts/{prompt_id}/promotions` | History with previous version, new version and time. The shared admin credential supplies no individual actor identity. |
+| `POST /datasets`, `GET /datasets`, `GET /datasets/{dataset_id}` | Create with `identifier`, `name` and optional `description` or read dataset metadata. Creation returns HTTP 201. |
+| `POST /datasets/{dataset_id}/snapshots` | Append a numbered immutable snapshot with an ordered `cases` array. Returns HTTP 201. |
+| `GET /datasets/{dataset_id}/snapshots`, `GET /datasets/{dataset_id}/snapshots/{version}` | List snapshots or read metadata for a version. |
+| `GET /datasets/{dataset_id}/snapshots/{version}/cases`, `GET /datasets/{dataset_id}/snapshots/{version}/cases/{case_identifier}` | List the snapshot's cases or read one case. |
+
+Templates contain one to eight ordered `system` or `user` messages with at least one `user` message. System messages are fixed. User messages accept `{{variable}}` and optional spaces or tabs inside the braces. Variable names are ASCII identifiers up to 32 characters. Define up to 32 variables with `name` and `type` (`string`, `integer`, `number` or `boolean`). Variables are required by default. An optional variable uses `"required":false` and a typed scalar `default`. Strings are capped at 4 KiB, integers at signed 64 bits, and numbers must be finite. Each template or rendered message is capped at 8 KiB and each full message list at 24 KiB of UTF-8 content. Substitution runs once, and placeholders in supplied values remain literal. Template safety does not prevent natural-language prompt injection.
+
+An evaluation case has `identifier`, scalar `variables`, `expected`, `evaluator_type` and optional `evaluator_config`. `exact_match` and `normalized_exact_match` take a string expected value and omit configuration. `json_field_equals` takes a JSON expected value and `{"path":["result","items",0,"decision"]}`. Each field path contains at most eight safe key or array-index segments. A snapshot accepts one to 200 distinct case IDs. Case documents are bounded to depth eight, 512 nodes and 16 KiB each, with a combined case payload limit of 256 KiB. Dataset metadata and cases reject recognizable PII before storage. Scoring belongs to Turn 2.
+
+## Background evaluations
+
+Evaluation APIs use the platform administrator bearer and team scope, independently of the existing public evaluator hooks.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /admin/evaluations/ready` | Check the gateway catalogue and worker heartbeat. Returns enabled aliases with provider and deployment labels. |
+| `POST /admin/teams/{team_id}/evaluations` | Submit a matrix. Requires `Idempotency-Key` (1–80 ASCII letters, digits, hyphens or underscores). Returns HTTP 202. |
+| `GET /admin/teams/{team_id}/evaluations` | List runs with the existing bounded `limit` and `offset` convention. |
+| `GET /admin/teams/{team_id}/evaluations/{run_id}` | Run configuration, frozen identities, lifecycle and counts by cell status. |
+| `GET /admin/teams/{team_id}/evaluations/{run_id}/results` | Paginated result cells with current ledger rollups. |
+| `GET /admin/teams/{team_id}/evaluations/{run_id}/results/{cell_id}` | One cell and its current ledger rollup. |
+| `GET /admin/teams/{team_id}/evaluations/{run_id}/comparison` | Summary per explicit prompt version and requested alias. |
+| `POST /admin/teams/{team_id}/evaluations/{run_id}/cancel` | Cancel queued and pre-dispatch cells and let accepted gateway work settle. |
+
+```json
+{"key_id":"<active team key UUID>","prompt_id":"<prompt UUID>","versions":[1,2],"snapshot_id":"<immutable snapshot UUID>","models":["primary","gemini"],"case_ids":["missing-item","delayed-order"],"max_output_tokens":128}
+```
+
+Omit `case_ids` to use the entire snapshot. Select two to four distinct versions and two to four distinct enabled aliases. Input order does not change identity. An equivalent submission with the original team and idempotency key returns the original run, and a different submission returns HTTP 409. Missing and foreign inputs return 404. The key UUID selects existing RPM admission and never reveals or requires its plaintext. The worker does not receive a team key or provider credential. It authenticates to the gateway with a separate service token, supplies an expiring cell lease, and cannot supply messages, tools, an arbitrary model or a team override.
+
+The gateway resolves the immutable version and case, checks the frozen deployment identity and admits the existing team key. Evaluation requests bypass caching and embeddings. The gateway permits its bounded same-alias retry policy and prevents cross-model fallback. Evaluation metadata in `details.evaluation` carries only run ID, cell ID, case identifier, selected alias and execution kind. The registered prompt trace metadata also records the explicit version. The cell's stable request ID joins with traces and accounting.
+
+Runs move from `queued` to `running` and end `completed` when all cells are terminal, including partial failures. Cancellation moves through `cancelling` to `cancelled`. Cells move through `queued`, `claimed` and `dispatched` to `scored`, `failed`, `indeterminate` or `cancelled`. `scored` includes both correct and incorrect responses. Expired pre-dispatch claims can return to queued. Expired or interrupted dispatched cells become indeterminate. Use the existing usage and reconciliation API with the recorded request ID and reservation IDs before assessing costs. Reconciliation updates monetary evidence, while a missing output remains unscored.
+
+End-to-end accuracy is correct ÷ expected. Successful-response accuracy is correct ÷ scored and is null with no scored responses. Execution success is scored ÷ expected. Latency is worker-to-gateway elapsed milliseconds for responses or transport failures measured by a surviving worker. Percentiles use linear interpolation at index `(n−1)p` in the sorted measurements. Empty latency sets are null. Tokens and confirmed cost include all related attempts, including failed logical requests. Average confirmed cost divides the known confirmed sum by requests with a priced confirmed attempt. Exposed counts distinguish unconfirmed, outstanding and unpriced-confirmed attempts. A release-only set has zero confirmed cost. Unavailable cost is null. A partial confirmed total can coexist with unresolved holds.
+
+Exact scoring compares the entire text. Normalized exact scoring collapses Unicode whitespace to single spaces, trims and case-folds, preserving punctuation. JSON field scoring parses one finite JSON value with unique keys and compares the stored field path with type-sensitive recursive equality. Empty, malformed, over-limit, refused, truncated or mismatching output cannot score as correct. Scoring never changes production promotion.

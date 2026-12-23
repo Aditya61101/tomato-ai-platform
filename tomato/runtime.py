@@ -18,9 +18,11 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tomato.config import InfrastructureSettings
+from tomato.db.evaluation import EvaluationRun
 from tomato.db.models import ApiKey, Team
 from tomato.db.phase2 import TeamUsageWindow, UsageLedger, UsageReservation
 from tomato.db.phase3 import SemanticEntry
+from tomato.db.phase4 import DatasetSnapshot, Prompt
 
 
 class ApiError(Exception):
@@ -59,7 +61,7 @@ class RequestIdMiddleware:
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
-                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+                MutableHeaders(scope=message)["X-Request-ID"] = scope["state"]["request_id"]
             await send(message)
 
         await self.app(scope, receive, send_with_id)
@@ -152,6 +154,9 @@ def install_common_routes(app: FastAPI) -> None:
                 await session.execute(select(TeamUsageWindow.team_id).limit(0))
                 await session.execute(select(UsageLedger.reservation_id).limit(0))
                 await session.execute(select(SemanticEntry.id).limit(0))
+                await session.execute(select(Prompt.production_version).limit(0))
+                await session.execute(select(DatasetSnapshot.case_count).limit(0))
+                await session.execute(select(EvaluationRun.id).limit(0))
                 await resources.redis.ping()
         except (SQLAlchemyError, RedisError, OSError, TimeoutError):
             raise ApiError(

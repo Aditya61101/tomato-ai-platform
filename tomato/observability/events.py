@@ -39,6 +39,21 @@ class AttemptEvent(Event):
     held_inr: Amount | None
 
 
+class PromptInvocation(Event):
+    prompt_id: UUID
+    version_id: UUID
+    version: int = Field(ge=1, le=2_147_483_647)
+    resolution: Literal["production", "explicit"]
+
+
+class EvaluationInvocation(Event):
+    run_id: UUID
+    cell_id: UUID
+    case_identifier: Alias
+    model: Alias
+    execution_kind: Literal["evaluation"] = "evaluation"
+
+
 class RequestDetails(Event):
     cache_status: Literal["exact", "semantic", "miss", "bypass"] | None = None
     cache_reason: Code | None = None
@@ -53,6 +68,10 @@ class RequestDetails(Event):
     guardrail_rejected: bool = False
     schema_status: Literal["valid", "invalid", "refusal", "tool_call", "mixed_tool"] | None = None
     repair: Literal["attempted", "success", "failed", "unavailable"] | None = None
+    prompt: PromptInvocation | None = Field(default=None, exclude_if=lambda value: value is None)
+    evaluation: EvaluationInvocation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class TraceEvent(Event):

@@ -18,6 +18,11 @@ x-storage: &storage
 x-runtime: &runtime
   <<: *storage
   API_KEY_PEPPER: ${API_KEY_PEPPER:-}
+  EVALUATION_TOKEN: ${EVALUATION_TOKEN:-}
+  EVALUATION_GATEWAY_URL: ${TOMATO_CONTAINER_EVALUATION_GATEWAY_URL:-http://gateway:8000}
+  EVALUATION_MAX_CASES: ${EVALUATION_MAX_CASES:-50}
+  EVALUATION_MAX_CELLS: ${EVALUATION_MAX_CELLS:-128}
+  EVALUATION_MAX_OUTPUT_TOKENS: ${EVALUATION_MAX_OUTPUT_TOKENS:-256}
 
 x-dependencies: &dependencies
   db:
@@ -144,6 +149,30 @@ services:
       interval: 5s
       timeout: 4s
       retries: 12
+      start_period: 5s
+
+  eval-worker:
+    <<: *backend
+    profiles: ["evaluation"]
+    command: ["python", "-m", "tomato.evaluation_worker"]
+    environment:
+      <<: *storage
+      EVALUATION_TOKEN: ${EVALUATION_TOKEN:-}
+      EVALUATION_GATEWAY_URL: ${TOMATO_CONTAINER_EVALUATION_GATEWAY_URL:-http://gateway:8000}
+      EVALUATION_CONCURRENCY: ${EVALUATION_CONCURRENCY:-2}
+      EVALUATION_POLL_SECONDS: ${EVALUATION_POLL_SECONDS:-1}
+      EVALUATION_RECOVERY_SECONDS: ${EVALUATION_RECOVERY_SECONDS:-5}
+      EVALUATION_CLAIM_IDLE_SECONDS: ${EVALUATION_CLAIM_IDLE_SECONDS:-120}
+      EVALUATION_REQUEST_SECONDS: ${EVALUATION_REQUEST_SECONDS:-90}
+    depends_on:
+      <<: *dependencies
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "tomato.evaluation_worker", "--check"]
+      interval: 10s
+      timeout: 10s
+      retries: 8
       start_period: 5s
 
 volumes:

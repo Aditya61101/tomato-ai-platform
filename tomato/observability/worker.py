@@ -55,8 +55,12 @@ class TraceWorker:
                 raise
 
     async def persist(self, event: TraceEvent) -> None:
-        values = event.model_dump(exclude={"attempts"})
-        values.update(attempt_count=len(event.attempts), usage=event.usage_totals())
+        values = event.model_dump(exclude={"attempts", "details"})
+        values.update(
+            details=event.details.model_dump(mode="json"),
+            attempt_count=len(event.attempts),
+            usage=event.usage_totals(),
+        )
         async with (
             asyncio.timeout(self.settings.accounting_timeout_seconds),
             self.sessions.begin() as session,
@@ -80,29 +84,48 @@ class TraceWorker:
                     ],
                 )
 
-    async def discard(self, stream_id: bytes | str, reason: str) -> None:
+    async def discard(self, stream_id: bytes | str, reason: str, diagnostic: str) -> None:
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.xadd(DEAD_LETTER, {"source_id": stream_id, "reason": reason}, maxlen=1000)
+            pipe.xadd(
+                DEAD_LETTER,
+                {"source_id": stream_id, "reason": reason, "diagnostic": diagnostic},
+                maxlen=1000,
+            )
             pipe.xack(STREAM, GROUP, stream_id)
             pipe.xdel(STREAM, stream_id)
             await pipe.execute()
+        LOG.warning("Trace event rejected. reason=%s diagnostic=%s", reason, diagnostic)
 
     async def handle(self, stream_id: bytes | str, fields: dict) -> None:
         raw = fields.get(b"event") or fields.get("event")
-        if not isinstance(raw, (str, bytes)) or len(raw) > 131_072:
-            await self.discard(stream_id, "invalid_event")
+        if not isinstance(raw, (str, bytes)):
+            await self.discard(stream_id, "invalid_event", "missing_payload")
+            return
+        if len(raw) > 131_072:
+            await self.discard(stream_id, "invalid_event", "payload_too_large")
             return
         try:
             event = TraceEvent.model_validate_json(raw)
-        except ValidationError:
-            await self.discard(stream_id, "invalid_event")
+        except ValidationError as exc:
+            error_types = {
+                item["type"]
+                for item in exc.errors(
+                    include_input=False, include_context=False, include_url=False
+                )
+            }
+            diagnostic = "schema_mismatch"
+            if "json_invalid" in error_types:
+                diagnostic = "invalid_json"
+            elif "extra_forbidden" in error_types:
+                diagnostic = "unexpected_field"
+            await self.discard(stream_id, "invalid_event", diagnostic)
             return
         try:
             await self.persist(event)
         except (SQLAlchemyError, OSError, TimeoutError):
             pending = await self.redis.xpending_range(STREAM, GROUP, stream_id, stream_id, 1)
             if pending and pending[0]["times_delivered"] >= self.settings.trace_max_deliveries:
-                await self.discard(stream_id, "persistence_failed")
+                await self.discard(stream_id, "persistence_failed", "delivery_limit_reached")
             return
         # The database transaction must commit before any acknowledgement.
         await self.redis.xack(STREAM, GROUP, stream_id)

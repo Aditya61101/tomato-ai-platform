@@ -26,7 +26,18 @@ flowchart LR
 
 The control plane accepts a separate admin credential. Chat keys are tenant-scoped and their digests are stored in PostgreSQL. Each gateway replica reads the team's current policy with authentication and maintains its own asynchronous database pool and outbound clients. Neither the control plane nor the gateway runs application-owned tools.
 
-The prompt registry and evaluation worker are planned for Phase 4. The reference refund agent, admin and observability UI, and deployment are planned for Phase 5. The refund agent will own the mock orders and refund tools and call the gateway for all generation.
+The control plane manages team-scoped prompt versions, promotions and immutable evaluation snapshots. A separate evaluation worker uses PostgreSQL leases and a dedicated Redis Stream to execute durable evaluation cells through the gateway. It scores deterministic results in memory and projects financial metrics from the ledger. The reference refund agent, admin and observability UI, and deployment are planned for Phase 5. The refund agent will own the mock orders and refund tools and call the gateway for all generation.
+
+```mermaid
+flowchart LR
+    Admin --> Control[Control plane]
+    Control --> DB[(PostgreSQL runs and cells)]
+    DB --> Worker[Evaluation worker]
+    Worker <--> Stream[Evaluation Redis Stream]
+    Worker -->|private cell lease| Gateway
+    Gateway -->|one pinned alias| Provider[Configured provider]
+    Gateway -->|usage and trace correlation| DB
+```
 
 ## Chat request sequence
 
@@ -38,9 +49,13 @@ sequenceDiagram
     participant P as PostgreSQL and pgvector
     participant A as Provider adapters
     participant Q as Redis Streams
-    C->>G: OpenAI Chat Completions
+    C->>G: Chat Completions or registered prompt
     G->>P: Authenticate and load team policy
     G->>R: Per-key RPM admission
+    opt Registered prompt invocation
+        G->>P: Resolve one immutable version in the caller's team
+        G->>G: Validate variables and render fixed-role messages
+    end
     G->>G: Validate schema and tool affinity, check topics, redact PII, plan compatible routes
     opt Cache eligible
         G->>P: Tenant-scoped exact lookup
@@ -87,8 +102,10 @@ Native text and tool SSE can start before provider settlement. On a committed fa
 | `traces` | One row per logical request, with tenant, timing, downstream outcome and sanitized cache and guardrail details. |
 | `trace_attempts` | Trace request ID and attempt number, with provider routing and accounting evidence. |
 | `semantic_cache_entries` | Team FK, compatibility and exact fingerprints, intent anchors, vector and dimensions, expiry and vetted answer provenance. |
+| `prompts`, `prompt_versions`, `prompt_promotions` | Team-scoped identifier, immutable numbered messages and variables, same-prompt production pointer, and promotion history. |
+| `evaluation_datasets`, `dataset_snapshots`, `dataset_cases` | Team-scoped dataset identity, immutable numbered snapshots and ordered labelled cases. |
 
-The prompt, prompt version, evaluation dataset and run tables are planned. The mock orders and refund state belong to the future reference application.
+Evaluation runs freeze a prompt/dataset selection, gateway route identity and parameters. Cells uniquely combine a run, prompt version, model alias and case. A gateway-accepted dispatch cannot be reclaimed as queued even if its worker disappears. Mock orders and refund state belong to the future reference application. [Durable evaluation ADR](docs/adr/0007-durable-evaluations.md)
 
 ## Trade-offs
 
@@ -100,6 +117,7 @@ The prompt, prompt version, evaluation dataset and run tables are planned. The m
 | Independent financial accounting | PostgreSQL reservations and settlements survive trace loss. Accounting failure stops further paid work. Optional cache failures can bypass the cache and continue through normal generation admission. Team locks serialize accounting updates and cache capacity checks. |
 | Conservative cache | Exact lookup comes first. A semantic candidate must pass the configured threshold and deterministic checks for intent, retained wording and route compatibility. The 0.80 default is calibrated for Azure OpenAI text-embedding-3-large at 1536 dimensions. Recalibrate when changing the embedding deployment or dimensions. SQL scopes by tenant, policy version, configuration and expiry. Deployment changes behind a reused identity can leave old entries until expiry. |
 | Pattern guardrails | Bounded PII checks and normalized phrase matching cost little and keep matched sensitive input away from providers. Coverage is limited by supported formats, encodings and exact policy phrases. |
+| Immutable prompt registry | A short parent-row lock serializes version allocation and promotion. Every registered invocation reads the version once, so changes take effect without a rollout. Exact and semantic cache comparisons include the prompt and version UUIDs. Template syntax bounds substitution work. Natural-language prompt injection remains a separate concern. |
 | Structured response buffering | Validation and one budgeted repair finish before structured SSE starts. This improves downstream correctness at the cost of first-content latency. Text and tool streams use incremental forwarding. The bounded JSON Schema subset and no-network resolver cap validation work. |
 | Local Compose | A reproducible development topology, with one instance of each infrastructure service. Production requires private networking, TLS, a secret store and public ingress safeguards. |
 

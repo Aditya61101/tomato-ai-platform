@@ -1,9 +1,10 @@
 import hmac
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Self
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import SecretStr, field_validator, model_validator
@@ -20,6 +21,8 @@ from tomato.contracts.teams import (
     TeamPatch,
     TeamView,
 )
+from tomato.control.evaluation import register_evaluation_routes
+from tomato.control.registry import register_registry_routes
 from tomato.control.usage import register_usage_routes
 from tomato.db.keys import create_team, issue_key
 from tomato.db.models import ApiKey, Team
@@ -40,6 +43,8 @@ class ControlSettings(ServiceSettings):
     def separate_secrets(self) -> Self:
         if self.admin_token == self.api_key_pepper:
             raise ValueError("Generate separate admin and key digest secrets.")
+        if self.evaluation_token in (self.admin_token, self.api_key_pepper):
+            raise ValueError("Generate a separate evaluation service secret.")
         return self
 
 
@@ -55,8 +60,19 @@ def create_app(settings: ControlSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with open_resources(settings) as resources:
-            app.state.resources = resources
+        async with AsyncExitStack() as stack:
+            app.state.resources = await stack.enter_async_context(open_resources(settings))
+            app.state.evaluation_http = None
+            if settings.evaluation_token is not None:
+                evaluation_token = settings.evaluation_token.get_secret_value()
+                app.state.evaluation_http = await stack.enter_async_context(
+                    httpx.AsyncClient(
+                        base_url=str(settings.evaluation_gateway_url),
+                        trust_env=False,
+                        timeout=3,
+                        headers={"Authorization": f"Bearer {evaluation_token}"},
+                    )
+                )
             yield
 
     app = FastAPI(title="Tomato Control Plane", lifespan=lifespan)
@@ -134,4 +150,6 @@ def create_app(settings: ControlSettings | None = None) -> FastAPI:
     app.state.settings = settings
     app.include_router(router)
     register_usage_routes(app, require_admin)
+    register_registry_routes(app, require_admin)
+    register_evaluation_routes(app, require_admin)
     return app

@@ -6,8 +6,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from tomato.config import DatabaseSettings
+from tomato.db import evaluation as evaluation
 from tomato.db import phase2 as phase2
 from tomato.db import phase3 as phase3
+from tomato.db import phase4 as phase4
 from tomato.db.models import Base
 
 

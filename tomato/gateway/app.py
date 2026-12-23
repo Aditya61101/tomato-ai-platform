@@ -1,7 +1,9 @@
+import asyncio
+import hmac
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from anyio import create_task_group
 from fastapi import Depends, FastAPI, Request, Response
@@ -12,6 +14,8 @@ from starlette.responses import JSONResponse
 
 from tomato.accounting.service import Accounting
 from tomato.contracts.chat import ChatRequest, Completion
+from tomato.contracts.evaluation import ClaimRequest, PinnedModel
+from tomato.contracts.registry import EvaluationCase, Identifier, PromptRun, PromptVersionView
 from tomato.contracts.teams import (
     EvalProviders,
     EvalTeamCreate,
@@ -20,6 +24,8 @@ from tomato.contracts.teams import (
     TeamCreate,
 )
 from tomato.db.keys import Principal, authenticate, create_team, issue_key
+from tomato.db.phase4 import DatasetCase, PromptVersion
+from tomato.evaluations import accept_dispatch, key_principal
 from tomato.gateway.cache import CacheRepository
 from tomato.gateway.flow import RequestFlow
 from tomato.gateway.pii import protect
@@ -29,12 +35,13 @@ from tomato.gateway.providers.embedding import AzureEmbedding
 from tomato.gateway.providers.transport import CompatibleProvider
 from tomato.gateway.resilience.rate_limit import RateLimiter
 from tomato.gateway.resilience.state import RedisHealth
-from tomato.gateway.routing.candidates import validate_history
+from tomato.gateway.routing.candidates import signature, validate_history
 from tomato.gateway.routing.engine import RequestContext, Router
 from tomato.gateway.streaming import ChatStream
 from tomato.gateway.structured import Structured
-from tomato.observability.events import RequestDetails
+from tomato.observability.events import EvaluationInvocation, PromptInvocation, RequestDetails
 from tomato.observability.publisher import TraceMiddleware, TracePublisher
+from tomato.registry import resolve_prompt
 from tomato.runtime import (
     ApiError,
     Resources,
@@ -43,6 +50,7 @@ from tomato.runtime import (
     open_resources,
     sessions,
 )
+from tomato.templates import render
 
 team_bearer = SingleBearer(scheme_name="TeamBearer", auto_error=False)
 
@@ -107,23 +115,31 @@ def create_app(
         request.state.principal = principal
         return principal
 
-    @app.post(
-        "/v1/chat/completions",
-        response_model=Completion,
-        responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
-    )
-    async def complete(
-        body: ChatRequest,
-        request: Request,
-        principal: Annotated[Principal, Depends(authenticated)],
-    ) -> Response:
-        request.state.streaming = body.stream
+    async def admit_request(
+        request: Request, principal: Principal, streaming: bool
+    ) -> RequestDetails:
+        request.state.streaming = streaming
         details = request.state.details = RequestDetails()
         await request.app.state.rate_limiter.admit(
             principal.key_id, principal.rpm, request.state.request_id
         )
+        return details
+
+    async def execute_chat(
+        body: ChatRequest,
+        request: Request,
+        principal: Principal,
+        details: RequestDetails,
+        *,
+        prompt_version: str | None = None,
+        pinned_alias: str | None = None,
+    ) -> Response:
         chaos = None
-        if settings.enable_eval_hooks and (headers := request.headers.getlist("X-Tomato-Chaos")):
+        if (
+            pinned_alias is None
+            and settings.enable_eval_hooks
+            and (headers := request.headers.getlist("X-Tomato-Chaos"))
+        ):
             if len(headers) == 1:
                 chaos = next(
                     (name for name in provider_names if headers[0] == f"fail-provider={name}"), None
@@ -156,6 +172,7 @@ def create_app(
             RequestContext(principal, request.state.request_id, body.model, body.stream, chaos),
             upstream,
             affinity,
+            pinned_alias=pinned_alias,
         )
         request.state.execution = execution
         flow = RequestFlow(
@@ -165,7 +182,9 @@ def create_app(
             structured,
             request.app.state.cache,
             request.app.state.embedding,
-            opt_out=request.headers.get("X-Tomato-Cache", "").strip().lower() == "bypass",
+            opt_out=pinned_alias is not None
+            or request.headers.get("X-Tomato-Cache", "").strip().lower() == "bypass",
+            prompt_version=prompt_version,
         )
         if body.stream:
             return ChatStream(flow.stream(), flow.selection_headers, flow.after_done)
@@ -197,6 +216,171 @@ def create_app(
             headers={"Cache-Control": "no-store", **flow.selection_headers()},
             background=write_cache,
         )
+
+    @app.post(
+        "/v1/chat/completions",
+        response_model=Completion,
+        responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+    )
+    async def complete(
+        body: ChatRequest,
+        request: Request,
+        principal: Annotated[Principal, Depends(authenticated)],
+    ) -> Response:
+        details = await admit_request(request, principal, body.stream)
+        return await execute_chat(body, request, principal, details)
+
+    @app.post(
+        "/v1/prompts/{prompt_identifier}/run",
+        response_model=Completion,
+        responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+    )
+    async def run_prompt(
+        prompt_identifier: Identifier,
+        body: PromptRun,
+        request: Request,
+        principal: Annotated[Principal, Depends(authenticated)],
+    ) -> Response:
+        details = await admit_request(request, principal, body.stream)
+        try:
+            async with asyncio.timeout(3), sessions(request)() as session:
+                prompt, version = await resolve_prompt(
+                    session, principal.team_id, prompt_identifier, body.version
+                )
+        except TimeoutError:
+            raise ApiError(
+                503,
+                "prompt_lookup_timeout",
+                "The prompt registry is temporarily unavailable.",
+                "server_error",
+            ) from None
+        details.prompt = PromptInvocation(
+            prompt_id=prompt.id,
+            version_id=version.id,
+            version=version.version,
+            resolution="production" if body.version == "production" else "explicit",
+        )
+        messages = render(PromptVersionView.model_validate(version), body.variables)
+        options = body.model_dump(
+            by_alias=True, exclude_unset=True, exclude={"version", "variables"}
+        )
+        chat = ChatRequest.model_validate(
+            options
+            | {"model": body.model, "messages": [message.model_dump() for message in messages]}
+        )
+        return await execute_chat(
+            chat, request, principal, details, prompt_version=f"{prompt.id.hex}:{version.id.hex}"
+        )
+
+    if settings.evaluation_token is not None:
+
+        async def trusted_worker(
+            credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(team_bearer)],
+        ) -> None:
+            if credentials is None or not hmac.compare_digest(
+                credentials.credentials.encode(),
+                settings.evaluation_token.get_secret_value().encode(),
+            ):
+                raise ApiError(
+                    401, "invalid_api_key", "Evaluation service credentials are required."
+                )
+
+        def pinned_model(router: Router, alias: str) -> PinnedModel:
+            route = router.routes[alias]
+            data = route.model_dump(mode="json")
+            data["response_formats"] = sorted(route.response_formats)
+            return PinnedModel(
+                provider=route.provider,
+                deployment=route.upstream_model,
+                fingerprint=signature(
+                    settings.api_key_pepper,
+                    "evaluation-route-v1",
+                    router.scopes[alias],
+                    data,
+                    str(settings.usd_to_inr),
+                ),
+                max_output_tokens=route.max_output_tokens,
+            )
+
+        @app.get(
+            "/internal/evaluations/models",
+            dependencies=[Depends(trusted_worker)],
+            include_in_schema=False,
+        )
+        async def evaluation_models(request: Request) -> dict[str, PinnedModel]:
+            router = request.app.state.router
+            return {alias: pinned_model(router, alias) for alias in router.scopes}
+
+        @app.post(
+            "/internal/evaluations/cells/{cell_id}",
+            dependencies=[Depends(trusted_worker)],
+            include_in_schema=False,
+        )
+        async def evaluate_cell(cell_id: UUID, body: ClaimRequest, request: Request) -> Response:
+            async with sessions(request).begin() as session:
+                run, cell, stamp = await accept_dispatch(session, cell_id, body.lease_id)
+                router = request.app.state.router
+                principal = await key_principal(session, run.team_id, run.key_id)
+                version = await session.get(PromptVersion, cell.prompt_version_id)
+                case = await session.get(DatasetCase, (run.snapshot_id, cell.case_identifier))
+                cell.status, cell.started_at = "dispatched", stamp
+                if cell.model in router.scopes:
+                    identity = pinned_model(router, cell.model).model_dump(mode="json")
+                else:
+                    identity = None
+                pin_matches = identity == run.deployments[cell.model]
+                cell.execution = identity if pin_matches else None
+            request.state.request_id = cell.request_id
+            if principal is None:
+                raise ApiError(
+                    401, "evaluation_key_unavailable", "The evaluation key is unavailable."
+                )
+            request.state.principal = principal
+            details = request.state.details = RequestDetails(
+                prompt=PromptInvocation(
+                    prompt_id=run.prompt_id,
+                    version_id=cell.prompt_version_id,
+                    version=cell.prompt_version,
+                    resolution="explicit",
+                ),
+                evaluation=EvaluationInvocation(
+                    run_id=run.id,
+                    cell_id=cell.id,
+                    case_identifier=cell.case_identifier,
+                    model=cell.model,
+                ),
+                cache_status="bypass",
+                cache_reason="opt_out",
+            )
+            await request.app.state.rate_limiter.admit(
+                principal.key_id, principal.rpm, cell.request_id
+            )
+            if not pin_matches:
+                raise ApiError(
+                    409,
+                    "evaluation_deployment_changed",
+                    "The selected gateway deployment has changed.",
+                )
+            if run.scoring_strategy != "deterministic_v1":
+                raise ApiError(
+                    409, "evaluation_scorer_changed", "This scoring revision is unavailable."
+                )
+            messages = render(
+                PromptVersionView.model_validate(version),
+                EvaluationCase.model_validate(case.data).variables,
+            )
+            route = router.routes[cell.model]
+            parameter = route.token_limit_parameter or (
+                "max_tokens" if route.provider == "gemini" else "max_completion_tokens"
+            )
+            chat = ChatRequest.model_validate(
+                {
+                    "model": cell.model,
+                    "messages": [message.model_dump() for message in messages],
+                    parameter: run.spec["max_output_tokens"],
+                }
+            )
+            return await execute_chat(chat, request, principal, details, pinned_alias=cell.model)
 
     if settings.enable_eval_hooks:
 

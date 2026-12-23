@@ -99,9 +99,8 @@ class SchemaResponseFormat(Input):
     json_schema: JSONSchema
 
 
-class ChatRequest(Input):
+class CompletionOptions(Input):
     model: ModelName
-    messages: Annotated[list[Message], Field(min_length=1)]
     stream: bool = False
     temperature: Annotated[float, Field(ge=0, le=2)] | None = None
     max_tokens: TokenLimit | None = None
@@ -128,6 +127,10 @@ class ChatRequest(Input):
             if self.tool_choice.function.name not in names:
                 raise ValueError("The selected tool must be defined.")
         return self
+
+
+class ChatRequest(CompletionOptions):
+    messages: Annotated[list[Message], Field(min_length=1)]
 
 
 class Output(BaseModel):

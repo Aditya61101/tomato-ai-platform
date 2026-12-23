@@ -4,7 +4,7 @@ Tomato is an internal multi-provider LLM gateway for 40 product teams. It provid
 
 [Architecture](ARCHITECTURE.md) · [API contracts](docs/API_CONTRACTS.md) · [Data model](docs/DATA_MODEL.md) · [ADRs](docs/adr/) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Acceptance criteria](docs/ACCEPTANCE_CRITERIA.md) · [AI usage log](docs/AI_USAGE_LOG.md)
 
-Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phase 1](docs/reports/PHASE_1_REPORT.md), [Phase 2](docs/reports/PHASE_2_REPORT.md) and [Phase 3](docs/reports/PHASE_3_REPORT.md).
+Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phase 1](docs/reports/PHASE_1_REPORT.md), [Phase 2](docs/reports/PHASE_2_REPORT.md), [Phase 3](docs/reports/PHASE_3_REPORT.md) and [Phase 4](docs/reports/PHASE_4_REPORT.md).
 
 ## Feature status
 
@@ -15,7 +15,7 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | M3 Budgets and rate limits | RPM, token and INR budgets, durable settlement and reconciliation. Real database/Redis and [operator live accounting evidence](docs/reports/PHASE_2_REPORT.md#verification). | Final evaluator walkthrough. |
 | M4 Semantic cache | Exact-first and pgvector cache with tenant isolation, TTL, threshold, anchor checks and hit-rate metrics. Deterministic tests on real local stores and operator Azure calibration. | Independent review. |
 | M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
-| M6 Prompt registry and evaluations | Planned. | Phase 4 implementation and verification. |
+| M6 Prompt registry and evaluations | Team-scoped prompts, immutable versions and datasets, promotion, background evaluations and verified live Azure OpenAI and Gemini comparisons. | Final evaluator walkthrough. |
 | M7 Observability | Async request and attempt traces, latencies, errors and ledger-derived spend APIs. Real local stores and loopback SSE tests. | Phase 5 dashboard and deployment verification. |
 | M8 Reference refund agent | Planned. | Phase 5 tool workflow through the gateway. |
 | G1 Admin UI | Planned. | Phase 5 UI and mobile checks. |
@@ -35,7 +35,22 @@ Optional bonuses for MCP analytics, A/B routing and Hindi PII detection remain p
 
 `ENABLE_EVAL_HOOKS=true` enables the evaluator endpoints on trusted local or isolated evaluator networks. The [API contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts) define the full requests and responses. Live demo access and evaluator credentials are pending Phase 5. The demo will use deliberately provisioned, restricted access with bounded budgets, RPM limits and minimal privileges. Admin credentials stay server-side.
 
+## Registered prompts
+
+Registered prompts use `POST /v1/prompts/{prompt_identifier}/run` and the same team bearer key. The request selects `"production"` or an immutable integer version and supplies scalar variables. Use the control plane for preview, promotion, rollback and dataset snapshots. [Registered prompt contract](docs/API_CONTRACTS.md#registered-prompt-invocation) · [PowerShell walkthrough](docs/reports/PHASE_4_REPORT.md#powershell-verification)
+
+### Live refund classification comparison
+
+| Model | v1 correct | v2 correct | v1 → v2 mean latency | v1 → v2 confirmed INR |
+| --- | ---: | ---: | ---: | ---: |
+| Azure OpenAI (`primary`) | 16/16 | 15/16 | 1,243 → 847 ms | 0.542725 → 0.683400 |
+| Gemini (`gemini`) | 13/16 | 11/16 | 1,027 → 1,064 ms | 0.0581315 → 0.1156085 |
+
+All 64 requests completed with verified traces and INR 1.399865 in confirmed charges. Retain v1 for this dataset. v2 fell from 29/32 to 26/32 correct across the two models, a 9.375 percentage-point regression, and cost more on both. [Phase 4 live results](docs/reports/PHASE_4_REPORT.md#turn-2-live-evaluation)
+
 ## Local setup
+
+The evaluation worker uses the existing PostgreSQL and Redis services and a separate private `EVALUATION_TOKEN`. It calls only the gateway. The default verification script is free, and both paid modes require explicit authorization. [Phase 4 evaluation startup and PowerShell commands](docs/reports/PHASE_4_REPORT.md#turn-2-powershell-startup-and-verification)
 
 Install Docker with the Compose v2 plugin and uv 0.12.5. The project pins Python 3.13.15. Use PowerShell 7 for the Windows examples. From the repository root, run these commands in either PowerShell or Bash.
 
@@ -92,7 +107,8 @@ The default TTL is one hour. The default minimum cosine similarity is 0.80, cali
 docker compose up -d --wait db redis
 docker compose build gateway
 docker compose run --rm migrate
-docker compose up -d --wait --no-build gateway control trace-worker
+docker compose up -d --wait --no-build trace-worker
+docker compose up -d --wait --no-build gateway control
 curl.exe http://127.0.0.1:8000/readyz
 curl.exe http://127.0.0.1:8001/readyz
 ```
@@ -100,6 +116,16 @@ curl.exe http://127.0.0.1:8001/readyz
 Use `curl` in place of `curl.exe` on Linux. The gateway on port 8000 handles chat requests. The control plane on port 8001 manages teams and keys and exposes usage, traces and metrics. PostgreSQL and Redis are published on loopback ports 55432 and 56379. The trace worker has no published port. It persists traces and recovers expired accounting reservations. Keep evaluator hooks on an isolated network.
 
 After editing provider settings for the Docker gateway, apply them with `docker compose up -d --wait gateway`.
+
+For setup or deployment after a trace contract change, build the shared image from the same revision as the gateway and recreate the trace worker before starting or updating the producer. A healthy worker from an older image can reject the new events.
+
+```sh
+docker compose build trace-worker
+docker compose up -d --no-deps --no-build --wait trace-worker
+docker compose up -d --no-build --wait gateway control
+```
+
+For a gateway and control plane running in PowerShell, run only the first two Compose commands and restart the local Python services from the same revision. [Trace rejection diagnostics and hybrid worker setup](docs/reports/PHASE_4_REPORT.md#trace-worker-deployment-and-diagnostics)
 
 ### Run the Python services with hot reload
 

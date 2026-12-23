@@ -100,7 +100,12 @@ class Router:
         }
 
     def execution(
-        self, context: RequestContext, request: ChatRequest, affinity: str | None
+        self,
+        context: RequestContext,
+        request: ChatRequest,
+        affinity: str | None,
+        *,
+        pinned_alias: str | None = None,
     ) -> "Execution":
         named = self.routes.get(context.alias)
         if named is not None and not named.enabled:
@@ -108,6 +113,8 @@ class Router:
         candidates = []
         excluded = {}
         for alias, scope in self.scopes.items():
+            if pinned_alias is not None and alias != pinned_alias:
+                continue
             route = self.routes[alias]
             if affinity is not None and scope != affinity:
                 excluded[alias] = "tool_affinity"

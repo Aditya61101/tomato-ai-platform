@@ -1,4 +1,4 @@
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -54,7 +54,38 @@ class InfrastructureSettings(DatabaseSettings):
         raise ValueError("Provide a redis:// or rediss:// URL.")
 
 
-class ServiceSettings(InfrastructureSettings):
+class EvaluationSettings(InfrastructureSettings):
+    evaluation_token: SecretStr | None = None
+    evaluation_gateway_url: HttpUrl = HttpUrl("http://127.0.0.1:8000")
+    evaluation_concurrency: int = Field(default=2, ge=1, le=8)
+    evaluation_poll_seconds: float = Field(default=1, ge=0.1, le=2)
+    evaluation_recovery_seconds: int = Field(default=5, ge=1, le=60)
+    evaluation_claim_idle_seconds: int = Field(default=120, ge=1, le=900)
+    evaluation_request_seconds: int = Field(default=90, ge=1, le=660)
+    evaluation_max_cases: int = Field(default=50, ge=2, le=200)
+    evaluation_max_cells: int = Field(default=128, ge=8, le=512)
+    evaluation_max_output_tokens: int = Field(default=256, ge=1, le=1024)
+
+    @field_validator("evaluation_token")
+    @classmethod
+    def validate_evaluation_token(cls, value: SecretStr | None) -> SecretStr | None:
+        return validate_secret(value) if value else None
+
+    @field_validator("evaluation_gateway_url")
+    @classmethod
+    def validate_gateway_url(cls, value: HttpUrl) -> HttpUrl:
+        if (
+            value.username
+            or value.password
+            or value.query
+            or value.fragment
+            or value.path not in ("", "/")
+        ):
+            raise ValueError("Use a clean gateway origin.")
+        return value
+
+
+class ServiceSettings(EvaluationSettings):
     api_key_pepper: SecretStr
 
     @field_validator("api_key_pepper")

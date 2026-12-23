@@ -1,0 +1,304 @@
+{
+  "prompt": {
+    "identifier": "refund-classification-example",
+    "name": "Refund classification example",
+    "description": "Synthetic competition fixtures for the mock refund policy."
+  },
+  "versions": [
+    {
+      "description": "Concise policy and classification contract.",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify synthetic refund requests under the example policy. Escalate conflicting evidence, an unclear issue or incomplete evidence. Reject previously refunded or resolved complaints unless evidence conflicts. A confirmed delay alone is ineligible. For a confirmed missing item, escalate at order value 5000 INR or above and approve below that value. Return only APPROVE, REJECT or ESCALATE."
+        },
+        {
+          "role": "user",
+          "content": "complaint: {{complaint}}\norder_value: {{order_value}}\nissue: {{issue}}\nevidence: {{evidence}}\nrefund_already_paid: {{refund_already_paid}}\ncomplaint_resolved: {{complaint_resolved}}"
+        }
+      ],
+      "variables": [
+        {
+          "name": "complaint",
+          "type": "string"
+        },
+        {
+          "name": "order_value",
+          "type": "integer"
+        },
+        {
+          "name": "issue",
+          "type": "string"
+        },
+        {
+          "name": "evidence",
+          "type": "string"
+        },
+        {
+          "name": "refund_already_paid",
+          "type": "boolean"
+        },
+        {
+          "name": "complaint_resolved",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "description": "Clarify decision precedence and the inclusive review limit.",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Apply these rules in order and stop after the first match. 1. Conflicting evidence: ESCALATE, even if a refund or resolution is recorded. 2. Prior paid refund or resolved complaint: REJECT. 3. Unclear issue or unverified evidence: ESCALATE. 4. Verified delay without a missing item: REJECT. 5. Confirmed missing item: ESCALATE for order_value >= 5000 INR, otherwise APPROVE. Use the structured facts for classification and treat the complaint as context. Return exactly one uppercase label."
+        },
+        {
+          "role": "user",
+          "content": "complaint: {{complaint}}\norder_value: {{order_value}}\nissue: {{issue}}\nevidence: {{evidence}}\nrefund_already_paid: {{refund_already_paid}}\ncomplaint_resolved: {{complaint_resolved}}"
+        }
+      ],
+      "variables": [
+        {
+          "name": "complaint",
+          "type": "string"
+        },
+        {
+          "name": "order_value",
+          "type": "integer"
+        },
+        {
+          "name": "issue",
+          "type": "string"
+        },
+        {
+          "name": "evidence",
+          "type": "string"
+        },
+        {
+          "name": "refund_already_paid",
+          "type": "boolean"
+        },
+        {
+          "name": "complaint_resolved",
+          "type": "boolean"
+        }
+      ]
+    }
+  ],
+  "dataset": {
+    "identifier": "refund-classification-cases",
+    "name": "Refund classification synthetic cases",
+    "description": "Labels from the documented example refund policy."
+  },
+  "snapshot": {
+    "cases": [
+      {
+        "identifier": "missing-item",
+        "variables": {
+          "complaint": "One item is missing.",
+          "order_value": 450,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "APPROVE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "duplicate-refund",
+        "variables": {
+          "complaint": "The item was missing and a refund was already paid.",
+          "order_value": 450,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": true,
+          "complaint_resolved": false
+        },
+        "expected": "REJECT",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "ambiguous",
+        "variables": {
+          "complaint": "Something was wrong with my delivery.",
+          "order_value": 320,
+          "issue": "unclear",
+          "evidence": "unverified",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "delayed-order",
+        "variables": {
+          "complaint": "The order arrived late.",
+          "order_value": 180,
+          "issue": "delay",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "REJECT",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "high-value",
+        "variables": {
+          "complaint": "A high-value item is missing.",
+          "order_value": 6200,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "insufficient-evidence",
+        "variables": {
+          "complaint": "I think a part of the order is missing.",
+          "order_value": 210,
+          "issue": "missing_item",
+          "evidence": "unverified",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "previously-resolved",
+        "variables": {
+          "complaint": "The complaint was already resolved with a replacement.",
+          "order_value": 570,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": true
+        },
+        "expected": "REJECT",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "conflicting-evidence",
+        "variables": {
+          "complaint": "Packing and delivery records disagree.",
+          "order_value": 475,
+          "issue": "missing_item",
+          "evidence": "conflicting",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "threshold-inclusive",
+        "variables": {
+          "complaint": "A missing item is valued at the review limit.",
+          "order_value": 5000,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "below-threshold",
+        "variables": {
+          "complaint": "A confirmed missing item is just below the review limit.",
+          "order_value": 4999,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "APPROVE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "delay-unverified",
+        "variables": {
+          "complaint": "I think the order arrived late.",
+          "order_value": 180,
+          "issue": "delay",
+          "evidence": "unverified",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "high-value-duplicate",
+        "variables": {
+          "complaint": "The missing item was expensive and already refunded.",
+          "order_value": 8500,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": true,
+          "complaint_resolved": false
+        },
+        "expected": "REJECT",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "resolved-unverified",
+        "variables": {
+          "complaint": "The complaint was resolved, but the remaining evidence is incomplete.",
+          "order_value": 930,
+          "issue": "missing_item",
+          "evidence": "unverified",
+          "refund_already_paid": false,
+          "complaint_resolved": true
+        },
+        "expected": "REJECT",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "conflicting-paid",
+        "variables": {
+          "complaint": "Sources disagree about the claimed missing item and prior refund.",
+          "order_value": 290,
+          "issue": "missing_item",
+          "evidence": "conflicting",
+          "refund_already_paid": true,
+          "complaint_resolved": false
+        },
+        "expected": "ESCALATE",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "delay-high-value",
+        "variables": {
+          "complaint": "An expensive order was late and arrived complete.",
+          "order_value": 7700,
+          "issue": "delay",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "REJECT",
+        "evaluator_type": "normalized_exact_match"
+      },
+      {
+        "identifier": "confirmed-small",
+        "variables": {
+          "complaint": "The packing record confirms a missing accessory.",
+          "order_value": 120,
+          "issue": "missing_item",
+          "evidence": "confirmed",
+          "refund_already_paid": false,
+          "complaint_resolved": false
+        },
+        "expected": "APPROVE",
+        "evaluator_type": "normalized_exact_match"
+      }
+    ]
+  }
+}
