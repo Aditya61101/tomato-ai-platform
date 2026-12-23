@@ -9,6 +9,6 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 8080,
     strictPort: true,
-    proxy: { "/admin": "http://127.0.0.1:8001" },
+    proxy: { "/refund": "http://127.0.0.1:8002", "/admin": "http://127.0.0.1:8001" },
   },
 });

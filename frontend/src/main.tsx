@@ -1,3 +1,5 @@
+import { Refund } from "./Refund";
+import { Headset } from "lucide-react";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -36,6 +38,7 @@ const views = [
   ["Prompts", FileText],
   ["Datasets", Database],
   ["Evaluations", FlaskConical],
+  ["Refund agent", Headset],
 ] as const;
 function Logo() {
   return (
@@ -132,6 +135,7 @@ function Console({ logout }: { logout: () => void }) {
             AI gateway <span className="mx-2 text-stone-300">/</span>{" "}
             <b>{views[tab][0]}</b>
           </span>
+          {tab !== 6 && <>
           <select
             aria-label="Team scope"
             className="ml-auto"
@@ -153,6 +157,7 @@ function Console({ logout }: { logout: () => void }) {
           >
             <RefreshCw className={busy ? "animate-spin" : ""} />
           </Button>
+          </>}
         </header>
         <main key={tab + ":" + id}>
           <div className="flex items-center gap-3 justify-between flex-wrap">
@@ -164,8 +169,8 @@ function Console({ logout }: { logout: () => void }) {
               </span>
             )}
           </div>
-          <State q={q} />
-          {q.data &&
+          {tab === 6 ? <Refund /> : <State q={q} />}
+          {tab !== 6 && q.data &&
             (tab === 0 ? (
               <Overview teams={teams} id={id} more={() => go(1)} />
             ) : tab === 1 ? (

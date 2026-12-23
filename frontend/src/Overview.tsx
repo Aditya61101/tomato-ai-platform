@@ -29,7 +29,7 @@ export function TraceDetail({
   id: string;
   close: () => void;
 }) {
-  const q = useRead<Trace>("/traces/" + request + "?team_id=" + id);
+  const q = useRead<Trace>("/traces/" + request + (id ? "?team_id=" + id : ""));
   return (
     <Modal title="Request details" close={close}>
       <State q={q} />
