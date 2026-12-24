@@ -1,5 +1,7 @@
 # Tomato AI Platform
 
+[Read-only MCP tools and deployment guide](platform_mcp/README.md)
+
 Tomato is an internal multi-provider LLM gateway for 40 product teams. It provides an OpenAI-compatible chat endpoint, a control plane and admin console, and a customer-facing refund demo that uses the gateway for every model call.
 
 [Architecture](ARCHITECTURE.md) · [API contracts](docs/API_CONTRACTS.md) · [Data model](docs/DATA_MODEL.md) · [ADRs](docs/adr/) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Acceptance criteria](docs/ACCEPTANCE_CRITERIA.md) · [AI usage log](docs/AI_USAGE_LOG.md)

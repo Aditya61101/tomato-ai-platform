@@ -58,6 +58,11 @@ server {
     proxy_hide_header X-Content-Type-Options;
     gzip off;
 
+    location = /mcp {
+        client_max_body_size 32k;
+        proxy_pass http://127.0.0.1:8090;
+    }
+
     location = /api/eval/team {
         client_max_body_size 192k;
         proxy_pass http://127.0.0.1:8088;

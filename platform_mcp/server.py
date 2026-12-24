@@ -1,0 +1,174 @@
+"""Read-only operational tools for trusted, platform-wide operators."""
+
+import asyncio
+import hmac
+import os
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import Response
+
+IST = timezone(timedelta(hours=5, minutes=30))
+Period = Literal["yesterday", "today", "last_24h", "last_7d"]
+READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+MONEY = "confirmed_inr accounting_attempts unconfirmed_attempts unpriced_confirmed_attempts"
+
+
+def select(data, fields):
+    return {key: data[key] for key in fields.split() if key in data}
+
+
+def window(period, now):
+    midnight = now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    start, end = {
+        "yesterday": (midnight - timedelta(days=1), midnight),
+        "today": (midnight, now),
+        "last_24h": (now - timedelta(days=1), now),
+        "last_7d": (now - timedelta(days=7), now),
+    }[period]
+    return {"start": start.isoformat(), "end": end.isoformat()}
+
+
+def build(token, admin, host, transport=None):
+    if min(len(token), len(admin)) < 32 or token == admin or not host:
+        raise ValueError("Configure separate MCP and control credentials and an allowed host")
+    expected = ("Bearer " + token).encode()
+    server = FastMCP(
+        "Tomato Operations",
+        stateless_http=True,
+        json_response=True,
+        log_level="ERROR",
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True, allowed_hosts=[host], allowed_origins=[]
+        ),
+    )
+
+    async def read(path, **params):
+        try:
+            async with httpx.AsyncClient(
+                base_url="http://control:8000/admin/",
+                trust_env=False,
+                transport=transport,
+                headers={"Authorization": "Bearer " + admin},
+                timeout=4,
+            ) as client:
+                response = await client.get(path, params=params)
+                response.raise_for_status()
+                return response.json()
+        except (httpx.HTTPError, ValueError):
+            raise ValueError("Control data unavailable or identifier unknown") from None
+
+    @server.tool(annotations=READ)
+    async def get_platform_metrics(period: Period = "last_24h") -> dict:
+        """Read request counts, latency, error/cache rates and confirmed INR. Days use IST."""
+        data = await read("metrics", **window(period, datetime.now(UTC)))
+        return select(
+            data,
+            MONEY + " start end requests p50_ms p95_ms errors error_rate "
+            "cache_hit_rate fallback_rate hits fallbacks",
+        )
+
+    @server.tool(annotations=READ)
+    async def get_team_spend(team_id: UUID) -> dict:
+        """Read a team's current UTC billing month, token totals, holds and remaining budgets."""
+        data = await read(f"teams/{team_id}/usage", limit=1)
+        return select(
+            data,
+            "team_id window_start window_timezone confirmed_inr confirmed_tokens "
+            "reserved_inr reserved_tokens unconfirmed_inr unconfirmed_tokens "
+            "remaining_inr remaining_tokens unpriced_attempts",
+        )
+
+    @server.tool(annotations=READ)
+    async def rank_teams_by_spend(
+        period: Period = "yesterday", limit: Annotated[int, Field(ge=1, le=50)] = 5
+    ) -> dict:
+        """Rank positive confirmed INR spend. Yesterday is the prior IST calendar day."""
+        interval = window(period, datetime.now(UTC))
+        offset = 0
+        rows = []
+        async with asyncio.timeout(15):
+            for _ in range(10):
+                data = await read("metrics", **interval, limit=100, offset=offset)
+                rows.extend(
+                    select(row, "team_id confirmed_inr")
+                    for row in data["teams"]
+                    if Decimal(row["confirmed_inr"] or "0") > 0
+                )
+                offset = data["next_offset"]
+                if offset is None:
+                    break
+            else:
+                raise ValueError("Too many teams for a complete ranking")
+            rows.sort(key=lambda r: (-Decimal(r["confirmed_inr"]), r["team_id"]))
+            if rows:
+                names = {r["id"]: r["name"] for r in await read("teams")}
+                for row in rows[:limit]:
+                    row["team_name"] = names.get(row["team_id"])
+            return {
+                **interval,
+                "teams": rows[:limit],
+                **select(data, "unconfirmed_attempts unpriced_confirmed_attempts"),
+            }
+
+    @server.tool(annotations=READ)
+    async def get_provider_metrics(period: Period = "last_24h") -> dict:
+        """Provider accounting attempts and confirmed INR including embeddings. Days use IST."""
+        data = await read("metrics", **window(period, datetime.now(UTC)))
+        return {
+            **select(data, "start end"),
+            "providers": [
+                select(row, MONEY + " provider embedding_inr generation_inr")
+                for row in data["providers"]
+            ],
+        }
+
+    @server.tool(annotations=READ)
+    async def get_request_trace(
+        request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+    ) -> dict:
+        """Inspect one gateway request and its attempts without prompts or response bodies."""
+        data = await read(f"traces/{request_id}")
+        result = select(
+            data,
+            "request_id team_id occurred_at provider route http_status "
+            "error_code latency_ms cache_hit fallback attempt_count",
+        )
+        result["attempts"] = [
+            select(
+                row,
+                "provider route attempt operation_kind outcome failure "
+                "actual_tokens charge_inr latency_ms fallback",
+            )
+            for row in data["attempts"][:32]
+        ]
+        return result
+
+    app = server.streamable_http_app()
+
+    async def authenticate(request: Request, call_next):
+        if request.url.path != "/mcp":
+            return Response(status_code=404)
+        if request.headers.getlist("origin"):
+            return Response(status_code=403)
+        values = request.headers.getlist("authorization")
+        if len(values) != 1 or not hmac.compare_digest(values[0].encode(), expected):
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        async with asyncio.timeout(20):
+            return await call_next(request)
+
+    app.add_middleware(BaseHTTPMiddleware, dispatch=authenticate)
+    return app
+
+
+def create_app():
+    return build(os.environ["MCP_TOKEN"], os.environ["ADMIN_TOKEN"], os.environ["MCP_HOST"])
