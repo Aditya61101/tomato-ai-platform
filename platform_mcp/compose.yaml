@@ -10,6 +10,9 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?required}
       MCP_TOKEN: ${MCP_TOKEN:?required}
       MCP_HOST: ${MCP_HOST:?required}
+      COPILOT_TEAM_API_KEY: ${COPILOT_TEAM_API_KEY:-}
+      COPILOT_MODEL: ${COPILOT_MODEL:-auto}
+      COPILOT_REDIS_URL: ${COPILOT_REDIS_URL:-redis://redis:6379/0}
     ports:
       - "127.0.0.1:8090:8090"
 networks:

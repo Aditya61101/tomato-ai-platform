@@ -99,7 +99,7 @@ export function client(token: string) {
   ): Promise<T> {
     const res = await fetch("/admin" + path, {
       method,
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(path === "/mcp/chat" ? 75000 : 25000),
       cache: "no-store",
       redirect: "error",
       headers: {

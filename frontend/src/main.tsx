@@ -1,3 +1,4 @@
+import { Copilot } from "./Copilot";
 import { Explorer } from "./Explorer";
 import { Refund } from "./Refund";
 import { Headset } from "lucide-react";
@@ -17,6 +18,7 @@ import {
   Database,
   FlaskConical,
   Cable,
+  Bot,
   LogOut,
   RefreshCw,
   ArrowRight,
@@ -41,6 +43,7 @@ const views = [
   ["Datasets", Database],
   ["Evaluations", FlaskConical],
   ["MCP Explorer", Cable],
+  ["Platform Copilot", Bot],
 ] as const;
 function Logo() {
   return (
@@ -149,7 +152,7 @@ function Console({ logout }: { logout: () => void }) {
 
           <select
             aria-label="Team scope"
-            hidden={tab === 6}
+            hidden={tab >= 6}
             className="ml-auto"
             value={id}
             onChange={(e) => set(e.target.value)}
@@ -188,6 +191,8 @@ function Console({ logout }: { logout: () => void }) {
               <Traces id={id} teams={teams} />
             ) : tab === 2 ? (
               <Teams teams={teams} team={team} choose={set} />
+            ) : tab === 7 ? (
+              <Copilot />
             ) : tab === 6 ? (
               <Explorer teams={teams} />
             ) : !id ? (

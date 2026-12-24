@@ -62,6 +62,7 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
         setBusy(true);
         fail(false);
         show(undefined);
+        if (args.team_id === "") delete args.team_id;
         const start = performance.now();
         try {
           const data = await api.request<Data>(path, "POST", { name: tool.name, arguments: args });
@@ -73,8 +74,8 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
       <p className="text-sm text-muted-foreground">{tool.description}</p>
       <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2 min-w-0">
         {fields.map(([key, f]) => <label key={key}>{title(key)}
-          {key === "team_id" ? <select name={key} required defaultValue="">
-            <option disabled value="">Choose a team</option>
+          {key === "team_id" ? <select name={key} required={tool.inputSchema.required?.includes(key)} defaultValue="">
+            <option disabled={tool.inputSchema.required?.includes(key)} value="">{tool.inputSchema.required?.includes(key) ? "Choose a team" : "All teams"}</option>
             {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select> : f.enum ? <select name={key} defaultValue={f.default}>
             {f.enum.map(v => <option key={v} value={v}>{title(v)}</option>)}

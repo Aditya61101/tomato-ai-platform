@@ -2,3 +2,5 @@
 !requirements.txt
 !server.py
 !verify.py
+!copilot.py
+!verify_chat.py

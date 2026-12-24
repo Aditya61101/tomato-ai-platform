@@ -84,3 +84,75 @@ Vite proxies these same paths locally. A missing sidecar leaves the rest of
 the console usable. Test signed-out access for 401 and compare a ranking
 against control metrics. Run python verify.py for offline bridge and SDK checks,
 and npm test in frontend for the desktop and narrow-screen browser scenarios.
+
+## Platform Copilot
+
+Open **Platform Copilot** in the admin console. The Explorer still runs direct
+tool requests without an LLM. Copilot turns can spend real provider credits.
+
+### Setup
+
+1. Create a dedicated active team and key in Teams & keys with a small INR
+   budget and RPM cap. Use only that gateway key for COPILOT_TEAM_API_KEY.
+   Keep it in the server environment. Keep the existing MCP_TOKEN, MCP_HOST,
+   MCP_NETWORK and ADMIN_TOKEN. No client build variable carries these keys.
+2. The sidecar uses COPILOT_MODEL=auto by default, with the team's normal
+   routing policy. Set a tool-capable gateway alias to pin a route.
+   COPILOT_REDIS_URL defaults to redis://redis:6379/0 on the existing network.
+   With the key unset, chat is disabled and Explorer stays available.
+3. Rebuild the sidecar and restart Vite locally. Production also requires a
+   rebuilt frontend and the updated host TLS template using the commands above.
+   Keep the control, Redis and gateway services on the same Compose network.
+   No migration or additional database is required.
+
+~~~powershell
+# From the repository root with the existing local MCP variables configured
+$env:COPILOT_TEAM_API_KEY = Read-Host "Development team API key" -MaskInput
+docker compose -f platform_mcp/compose.yaml up -d --build
+docker compose -f platform_mcp/compose.yaml exec -T -e VERIFY_COPILOT_REDIS=1 platform-mcp python verify_chat.py
+~~~
+
+The optional Redis check creates a random conversation, checks its TTL, six-turn
+bound, concurrent-turn conflict and deletion, then removes its own keys. It
+simulates the gateway. The ordinary build runs verify.py and verify_chat.py
+without external services. Run npm test in frontend for the browser checks.
+
+### Contract and design
+
+POST /admin/mcp/chat accepts an administrator bearer and JSON with a client
+generated random UUID conversation_id and a message of 1–1200 characters.
+The reply includes answer, tools (validated arguments, latency and structured
+result), and gateway_request_ids. DELETE on the same path accepts conversation_id
+and clears the Redis context. A busy conversation returns 409. Gateway limits
+return 429. Redis or tool failure stops the turn. A failed turn may already
+have incurred usage. No automatic browser retry occurs.
+
+Each turn discovers read-only tools using the internal MCP client. A gateway
+completion selects one of five allowed tools. The backend checks its arguments
+against the discovered schema and calls MCP for fresh data. A second gateway
+completion summarizes the result. Unsupported or ambiguous selections return
+a clarification without accepting free-form operational claims. Both calls
+bypass response caching and retain normal budget enforcement and tracing.
+get_platform_metrics and get_provider_metrics accept an optional team_id.
+Questions can send up to 100 directory entries and selected operational facts
+through the gateway to the configured providers. Only use with authorized data.
+
+Redis holds the last six successful selections, typed arguments and relevant
+team references for 30 minutes of inactivity. A 90-second per-conversation
+lease serializes turns. Keys use an HMAC of the conversation UUID under the
+admin credential. The console has one shared admin identity. Random conversation
+IDs separate tabs, and administrators sharing a credential have the same
+privileges. The visible transcript stays in component memory (20 turns).
+Reloading or leaving the tab starts a new conversation. Clear chat deletes
+the current context immediately. Redis holds no raw chat text or old spend totals.
+
+### Acceptance walkthrough
+
+Ask which team spent the most yesterday, then ask which providers that team used
+yesterday. Inspect the second tool's team_id, compare its results with Explorer,
+and look up both gateway request IDs in Traces. Clear chat and confirm the next
+question has no inherited references. Require positive spend in the test window.
+Calendar days use IST and monthly team budgets use UTC. Answers are model
+summaries and can be wrong. The expanded tool result is authoritative.
+Multi-tool joins in one turn, transcript restoration and arbitrary date ranges
+are outside this implementation.

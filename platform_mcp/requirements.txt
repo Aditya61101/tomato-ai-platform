@@ -1,3 +1,6 @@
 mcp==1.29.0
 httpx==0.28.1
 uvicorn==0.52.1
+
+redis==6.4.0
+jsonschema==4.25.1

@@ -1,0 +1,105 @@
+import { useContext, useEffect, useRef, useState } from "react";
+import { Bot, Send, Trash2 } from "lucide-react";
+import { Api } from "./api";
+import { Button } from "./shared";
+
+type Reply = {
+  answer: string;
+  tools: { name: string; arguments: unknown; latency_ms: number; result: unknown }[];
+  gateway_request_ids: string[];
+};
+type Turn = { question: string; response?: Reply; error?: string };
+const prompts = [
+  "Which team spent the most yesterday?",
+  "Compare provider costs over the last seven days.",
+  "What was our error rate in the last 24 hours?",
+];
+
+export function Copilot() {
+  const api = useContext(Api);
+  const [id, changeId] = useState(() => crypto.randomUUID());
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [draft, write] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const log = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [turns]);
+  async function send(text: string) {
+    const question = text.trim();
+    if (busy || !question) return;
+    const previous = turns.slice(-19);
+    setTurns([...previous, { question }]);
+    write("");
+    setError("");
+    setBusy(true);
+    try {
+      const response = await api.request<Reply>("/mcp/chat", "POST", {
+        conversation_id: id, message: question,
+      });
+      setTurns([...previous, { question, response }]);
+    } catch (e) {
+      setTurns([...previous, { question, error: e instanceof Error ? e.message : "Request failed" }]);
+    } finally {
+      setBusy(false);
+      input.current?.focus();
+    }
+  }
+  async function clear() {
+    setBusy(true);
+    try {
+      await api.request("/mcp/chat", "DELETE", { conversation_id: id });
+      changeId(crypto.randomUUID());
+      setTurns([]);
+      setError("");
+      write("");
+    } catch {
+      setError("Could not clear memory. Please retry.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className="panel flex flex-col gap-4 min-w-0">
+    <div className="flex items-center justify-between gap-3 flex-wrap">
+      <span className="text-sm text-muted-foreground">Platform-wide · Read-only · Context expires after 30 minutes idle</span>
+      <Button variant="outline" disabled={busy || !turns.length} onClick={clear}><Trash2 />Clear chat</Button>
+    </div>
+    <div ref={log} role="log" aria-label="Conversation" className="overflow-y-auto h-[48dvh] space-y-5 py-2">
+      {!turns.length && <div className="max-w-xl mx-auto grid gap-3 py-6">
+        <Bot className="text-emerald-800" size={32} />
+        <h2>Ask about your gateway</h2>
+        {prompts.map(p => <button key={p} disabled={busy} onClick={() => send(p)}
+          className="text-left border rounded-xl p-3 hover:bg-emerald-50">{p}</button>)}
+      </div>}
+      {turns.map(({question, response, error}, i) => <div key={i} className="space-y-3">
+        <div className="ml-auto w-fit max-w-[88%] bg-[#17453c] text-white rounded-2xl p-3 whitespace-pre-wrap break-words">{question}</div>
+        {error ? <p role="alert">{error}</p> : response ? <div className="max-w-3xl grid gap-2">
+          <p className="whitespace-pre-wrap break-words">{response.answer}</p>
+          <details className="text-sm min-w-0">
+            <summary className="cursor-pointer text-muted-foreground">
+              {response.tools.map(t => t.name + " · " + t.latency_ms + " ms").join(", ") || "No tool used"} · Gateway traces
+            </summary>
+            <pre className="whitespace-pre-wrap break-all bg-stone-50 rounded-xl p-3 text-xs">{JSON.stringify({
+              gateway_request_ids: response.gateway_request_ids, tools: response.tools,
+            }, null, 2)}</pre>
+          </details>
+        </div> : <p role="status">Checking platform data…</p>}
+      </div>)}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    <form className="flex items-end gap-3" onSubmit={e => { e.preventDefault(); void send(draft); }}>
+      <textarea ref={input} aria-label="Question" rows={2} className="flex-1 min-w-0" maxLength={1200}
+        placeholder="Ask about spend, providers or a request ID…" value={draft}
+        onChange={e => write(e.target.value)} onKeyDown={e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void send(draft);
+          }
+        }} />
+      <Button type="submit" disabled={busy || !draft.trim()} aria-label="Send"><Send /></Button>
+    </form>
+    <small>Questions use your Copilot team budget. Check figures against the tool result.</small>
+  </section>;
+}

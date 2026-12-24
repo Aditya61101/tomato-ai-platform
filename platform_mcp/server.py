@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
+from copilot import chat
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
@@ -71,9 +72,12 @@ def build(token, admin, host, transport=None):
             raise ValueError("Control data unavailable or identifier unknown") from None
 
     @server.tool(annotations=READ)
-    async def get_platform_metrics(period: Period = "last_24h") -> dict:
-        """Read request counts, latency, error/cache rates and confirmed INR. Days use IST."""
-        data = await read("metrics", **window(period, datetime.now(UTC)))
+    async def get_platform_metrics(
+        period: Period = "last_24h", team_id: UUID | None = None
+    ) -> dict:
+        """Platform or team latency, errors, cache and confirmed INR for a period. Days use IST."""
+        params = {"team_id": str(team_id)} if team_id else {}
+        data = await read("metrics", **window(period, datetime.now(UTC)), **params)
         return select(
             data,
             MONEY + " start end requests p50_ms p95_ms errors error_rate "
@@ -124,9 +128,12 @@ def build(token, admin, host, transport=None):
             }
 
     @server.tool(annotations=READ)
-    async def get_provider_metrics(period: Period = "last_24h") -> dict:
-        """Provider accounting attempts and confirmed INR including embeddings. Days use IST."""
-        data = await read("metrics", **window(period, datetime.now(UTC)))
+    async def get_provider_metrics(
+        period: Period = "last_24h", team_id: UUID | None = None
+    ) -> dict:
+        """Provider costs, optionally for one team. Calendar periods use IST."""
+        params = {"team_id": str(team_id)} if team_id else {}
+        data = await read("metrics", **window(period, datetime.now(UTC)), **params)
         return {
             **select(data, "start end"),
             "providers": [
@@ -161,7 +168,8 @@ def build(token, admin, host, transport=None):
     async def explore(request: Request):
         headers = {"Cache-Control": "no-store"}
         payload = None
-        if request.method == "POST":
+        copilot = request.url.path == chat_path
+        if not copilot and request.method == "POST":
             try:
                 payload = await request.json()
                 if not isinstance(payload, dict) or set(payload) != {"name", "arguments"}:
@@ -173,7 +181,7 @@ def build(token, admin, host, transport=None):
         # Fixed in-process transport: no client-selected destination, headers or RPC method.
         try:
             async with (
-                asyncio.timeout(18),
+                asyncio.timeout(65 if copilot else 18),
                 httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
                     headers={"Authorization": "Bearer " + token, "Host": host},
@@ -187,6 +195,8 @@ def build(token, admin, host, transport=None):
                     for t in (await session.list_tools()).tools
                     if t.annotations and t.annotations.readOnlyHint is True
                 ]
+                if copilot:
+                    return await chat(request, session, tools, read, admin)
                 if payload is None:
                     return JSONResponse(
                         [
@@ -209,11 +219,13 @@ def build(token, admin, host, transport=None):
         except Exception:
             return Response(status_code=502)
 
+    chat_path = "/admin/mcp/chat"
+    app.add_route(chat_path, explore, methods=["POST", "DELETE"])
     explorer_path = "/admin/mcp/explorer"
     app.add_route(explorer_path, explore, methods=["GET", "POST"])
 
     async def authenticate(request: Request, call_next):
-        exploring = request.url.path == explorer_path
+        exploring = request.url.path in {explorer_path, chat_path}
         if not exploring and request.url.path != "/mcp":
             return Response(status_code=404)
         if not exploring and request.headers.getlist("origin"):
@@ -223,7 +235,7 @@ def build(token, admin, host, transport=None):
             values[0].encode(), ("Bearer " + admin).encode() if exploring else expected
         ):
             return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(70 if request.url.path == chat_path else 20):
             return await call_next(request)
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=authenticate)
