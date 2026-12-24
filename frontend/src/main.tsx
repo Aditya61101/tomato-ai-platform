@@ -1,3 +1,4 @@
+import { Explorer } from "./Explorer";
 import { Refund } from "./Refund";
 import { Headset } from "lucide-react";
 import { useState } from "react";
@@ -15,6 +16,7 @@ import {
   FileText,
   Database,
   FlaskConical,
+  Cable,
   LogOut,
   RefreshCw,
   ArrowRight,
@@ -38,6 +40,7 @@ const views = [
   ["Prompts", FileText],
   ["Datasets", Database],
   ["Evaluations", FlaskConical],
+  ["MCP Explorer", Cable],
 ] as const;
 function Logo() {
   return (
@@ -146,6 +149,7 @@ function Console({ logout }: { logout: () => void }) {
 
           <select
             aria-label="Team scope"
+            hidden={tab === 6}
             className="ml-auto"
             value={id}
             onChange={(e) => set(e.target.value)}
@@ -184,6 +188,8 @@ function Console({ logout }: { logout: () => void }) {
               <Traces id={id} teams={teams} />
             ) : tab === 2 ? (
               <Teams teams={teams} team={team} choose={set} />
+            ) : tab === 6 ? (
+              <Explorer teams={teams} />
             ) : !id ? (
               <section className="panel">
                 <h2>Select a team</h2>

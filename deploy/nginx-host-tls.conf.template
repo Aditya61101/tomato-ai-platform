@@ -58,6 +58,11 @@ server {
     proxy_hide_header X-Content-Type-Options;
     gzip off;
 
+    location = /admin/mcp/explorer {
+        client_max_body_size 16k;
+        proxy_pass http://127.0.0.1:8090;
+    }
+
     location = /mcp {
         client_max_body_size 32k;
         proxy_pass http://127.0.0.1:8090;

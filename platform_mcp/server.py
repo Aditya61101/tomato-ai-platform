@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import json
 import os
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -9,13 +10,15 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 IST = timezone(timedelta(hours=5, minutes=30))
 Period = Literal["yesterday", "today", "last_24h", "last_7d"]
@@ -155,13 +158,70 @@ def build(token, admin, host, transport=None):
 
     app = server.streamable_http_app()
 
+    async def explore(request: Request):
+        headers = {"Cache-Control": "no-store"}
+        payload = None
+        if request.method == "POST":
+            try:
+                payload = await request.json()
+                if not isinstance(payload, dict) or set(payload) != {"name", "arguments"}:
+                    raise ValueError
+                if not isinstance(payload["arguments"], dict):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                return Response(status_code=400)
+        # Fixed in-process transport: no client-selected destination, headers or RPC method.
+        try:
+            async with (
+                asyncio.timeout(18),
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    headers={"Authorization": "Bearer " + token, "Host": host},
+                ) as client,
+                streamable_http_client("http://localhost/mcp", http_client=client) as (rx, tx, _),
+                ClientSession(rx, tx) as session,
+            ):
+                await session.initialize()
+                tools = [
+                    t
+                    for t in (await session.list_tools()).tools
+                    if t.annotations and t.annotations.readOnlyHint is True
+                ]
+                if payload is None:
+                    return JSONResponse(
+                        [
+                            t.model_dump(
+                                include={"name", "description", "inputSchema"}, mode="json"
+                            )
+                            for t in tools
+                        ],
+                        headers=headers,
+                    )
+                if payload["name"] not in [t.name for t in tools]:
+                    return Response(status_code=400)
+                result = await session.call_tool(payload["name"], payload["arguments"])
+                if result.isError:
+                    return Response(status_code=422)
+                data = result.structuredContent
+                if data is None:
+                    data = json.loads(result.content[0].text)
+                return JSONResponse(data, headers=headers)
+        except Exception:
+            return Response(status_code=502)
+
+    explorer_path = "/admin/mcp/explorer"
+    app.add_route(explorer_path, explore, methods=["GET", "POST"])
+
     async def authenticate(request: Request, call_next):
-        if request.url.path != "/mcp":
+        exploring = request.url.path == explorer_path
+        if not exploring and request.url.path != "/mcp":
             return Response(status_code=404)
-        if request.headers.getlist("origin"):
+        if not exploring and request.headers.getlist("origin"):
             return Response(status_code=403)
         values = request.headers.getlist("authorization")
-        if len(values) != 1 or not hmac.compare_digest(values[0].encode(), expected):
+        if len(values) != 1 or not hmac.compare_digest(
+            values[0].encode(), ("Bearer " + admin).encode() if exploring else expected
+        ):
             return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
         async with asyncio.timeout(20):
             return await call_next(request)

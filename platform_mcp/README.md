@@ -61,3 +61,26 @@ For offline tests install requirements.txt in a separate Python environment
 and run `python verify.py`. This exercises authentication, origin rejection,
 discovery, all five calls, pagination, numeric ranking, date rollover,
 field filtering and invalid request IDs. No LLM or production calls are made.
+
+## MCP Explorer in the admin console
+
+Open Development → MCP Explorer with an existing administrator session.
+Discovery uses GET /admin/mcp/explorer. Select a tool, complete its schema-based
+inputs and click Run tool. POST to that same endpoint accepts only name and
+arguments. Results show formatted fields, browser round-trip time and raw
+tool output. Refresh repeats discovery. The Explorer is platform-wide and
+does not inherit the dashboard team filter. Choose a team inside get_team_spend.
+
+The sidecar validates the admin bearer independently, opens a short-lived
+official MCP client session against its own ASGI app, discovers read-only
+tools and invokes the selected tool. The client cannot supply a target URL,
+RPC method or upstream credential. The separate MCP secret stays server-side.
+Browser requests use the existing console credentials. External MCP clients
+still use /mcp with MCP_TOKEN. The bridge does not call an LLM.
+
+Deploy the updated frontend, rebuild the optional sidecar and reapply the TLS
+template using the commands above. Both exact paths must reach port 8090.
+Vite proxies these same paths locally. A missing sidecar leaves the rest of
+the console usable. Test signed-out access for 401 and compare a ranking
+against control metrics. Run python verify.py for offline bridge and SDK checks,
+and npm test in frontend for the desktop and narrow-screen browser scenarios.

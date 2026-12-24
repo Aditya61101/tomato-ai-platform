@@ -55,6 +55,17 @@ async def main():
         assert (await client.post(url)).status_code == 401
         client.headers["Authorization"] = "Bearer " + TOKEN
         assert (await client.post(url, headers={"Origin": "https://unknown"})).status_code == 403
+        endpoint = "http://localhost/admin/mcp/explorer"
+        assert (await client.get(endpoint)).status_code == 401
+        auth = {"Authorization": "Bearer " + ADMIN, "Origin": "https://localhost"}
+        listing = await client.get(endpoint, headers=auth)
+        assert len(listing.json()) == 5 and TOKEN not in listing.text
+        body = {"name": "rank_teams_by_spend", "arguments": {"limit": 1}}
+        answer = await client.post(endpoint, headers=auth, json=body)
+        assert answer.json()["teams"][0]["team_name"] == "Support", answer
+        assert ADMIN not in answer.text and TOKEN not in answer.text
+        for bad in [body | {"name": "delete"}, body | {"url": "http://elsewhere"}]:
+            assert (await client.post(endpoint, headers=auth, json=bad)).status_code == 400
         async with (
             streamable_http_client(url, http_client=client) as (rx, tx, _),
             ClientSession(rx, tx) as session,
