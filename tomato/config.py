@@ -1,3 +1,5 @@
+from typing import Annotated, Literal
+
 from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -58,6 +60,10 @@ class EvaluationSettings(InfrastructureSettings):
     evaluation_token: SecretStr | None = None
     evaluation_gateway_url: HttpUrl = HttpUrl("http://127.0.0.1:8000")
     evaluation_concurrency: int = Field(default=2, ge=1, le=8)
+    evaluation_provider_rpm: dict[
+        Literal["azure_openai", "gemini", "openai"],
+        Annotated[int, Field(strict=True, ge=1, le=6000)],
+    ] = Field(default_factory=dict)
     evaluation_poll_seconds: float = Field(default=1, ge=0.1, le=2)
     evaluation_recovery_seconds: int = Field(default=5, ge=1, le=60)
     evaluation_claim_idle_seconds: int = Field(default=120, ge=1, le=900)

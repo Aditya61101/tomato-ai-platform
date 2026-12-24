@@ -2,10 +2,11 @@ import asyncio
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -131,6 +132,107 @@ async def drain(worker, admin, path):
             if view["status"] in {"completed", "cancelled"}:
                 return view
             await worker.once()
+
+
+@pytest.mark.database
+async def test_pacing_coordinates_replicas_and_leaves_other_work_runnable(environment, monkeypatch):
+    prefix = f"tomato:test:eval:pace:{uuid4()}"
+    monkeypatch.setattr("tomato.evaluation_worker.PACING_KEY", prefix)
+    async with environment(live_aliases=True) as (_, _, admin, first, providers, team, _, data):
+        path = f"/admin/teams/{team}/evaluations"
+        small = data | {"models": ["primary", "gemini"], "case_ids": ["missing-item"]}
+        runs = [
+            UUID((await post_run(admin, path, small, key)).json()["id"]) for key in ("one", "two")
+        ]
+        first.settings = first.settings.model_copy(
+            update={"evaluation_provider_rpm": {"gemini": 1}}
+        )
+        redis = first.resources.redis
+        async with Redis.from_url(first.settings.redis_url.get_secret_value()) as peer:
+            second = EvaluationWorker(
+                SimpleNamespace(redis=peer, sessions=first.resources.sessions),
+                first.client,
+                first.settings,
+            )
+            entries = [await redis.xadd(STREAM, {"run_id": str(run)}) for run in runs]
+            await asyncio.gather(
+                first.process(entries[0], {"run_id": str(runs[0])}),
+                second.process(entries[1], {"run_id": str(runs[1])}),
+            )
+            assert len(providers["azure_openai"].requests) == 4
+            assert len(providers["gemini"].requests) == 1
+            lock = f"{prefix}:gemini"
+            original_expiry = await redis.pexpiretime(lock)
+            assert 0 < await redis.pttl(lock) <= 60_000
+            other = await redis.xadd(STREAM, {"run_id": str(runs[1])})
+            await second.process(other, {"run_id": str(runs[1])})
+            assert len(providers["gemini"].requests) == 1
+            assert await redis.pexpiretime(lock) == original_expiry
+            # Advance the test key to its expiry without shortening the configured cooldown.
+            assert await redis.pexpire(lock, 20)
+            await asyncio.sleep(0.05)
+            entry = await redis.xadd(STREAM, {"run_id": str(runs[1])})
+            await second.process(entry, {"run_id": str(runs[1])})
+            assert len(providers["gemini"].requests) == 2
+            assert await redis.pexpiretime(lock) > original_expiry
+            for run in runs:
+                rows = (await admin.get(f"{path}/{run}/results")).json()["items"]
+                assert sum(row["accounting"]["confirmed_attempts"] for row in rows) == sum(
+                    row["status"] == "scored" for row in rows
+                )
+                assert (await admin.post(f"{path}/{run}/cancel")).status_code == 200
+                rows = (await admin.get(f"{path}/{run}/results")).json()["items"]
+                assert all(row["status"] not in {"queued", "claimed", "dispatched"} for row in rows)
+            await redis.delete(lock)
+
+
+async def test_pacing_dependency_failure_and_cancellation(settings, monkeypatch):
+    candidates = [
+        (uuid4(), "gemini"),
+        (uuid4(), "gemini"),
+        (uuid4(), "openai"),
+        (uuid4(), "azure_openai"),
+    ]
+    entered = asyncio.Event()
+
+    async def queued(*_):
+        return candidates
+
+    calls = []
+
+    async def admit(key, *_args, **options):
+        calls.append((key, options))
+        if key.endswith("gemini"):
+            raise RedisConnectionError("test failure")
+        return True
+
+    @asynccontextmanager
+    async def session():
+        yield object()
+
+    monkeypatch.setattr("tomato.evaluation_worker.pacing_candidates", queued)
+    redis = SimpleNamespace(set=admit)
+    configuration = settings.model_copy(
+        update={"evaluation_provider_rpm": {"gemini": 10, "openai": 20}}
+    )
+    worker = EvaluationWorker(SimpleNamespace(redis=redis, sessions=session), None, configuration)
+    assert await worker.admit_cells(uuid4()) == [candidates[2][0], candidates[3][0]]
+    assert calls == [
+        ("tomato:eval:pace:v1:gemini", {"nx": True, "px": 6000}),
+        ("tomato:eval:pace:v1:openai", {"nx": True, "px": 3000}),
+    ]
+
+    async def wait(*_args, **_options):
+        entered.set()
+        await asyncio.Future()
+
+    redis.set = wait
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(worker.admit_cells(uuid4()))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 @pytest.mark.database

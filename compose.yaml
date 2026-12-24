@@ -31,10 +31,10 @@ x-dependencies: &dependencies
     condition: service_healthy
 
 x-ready: &ready
-  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
-  interval: 5s
+  test: ["CMD", "python", "-S", "-c", "from http.client import HTTPConnection; c=HTTPConnection('127.0.0.1', 8000, timeout=3); c.request('GET', '/readyz'); raise SystemExit(c.getresponse().status != 200)"]
+  interval: 11s
   timeout: 4s
-  retries: 12
+  retries: 6
   start_period: 5s
 
 services:
@@ -143,19 +143,24 @@ services:
     ports:
       - "127.0.0.1:8001:8000"
     depends_on: *dependencies
-    healthcheck: *ready
+    healthcheck:
+      <<: *ready
+      interval: 13s
+      retries: 5
 
   trace-worker:
     <<: *backend
     command: ["python", "-m", "tomato.observability.worker"]
-    environment: *storage
+    environment:
+      <<: *storage
+      WORKER_HEALTH_SOCKET: /tmp/tomato-worker-health.sock
     depends_on: *dependencies
     healthcheck:
-      test: ["CMD", "python", "-m", "tomato.observability.worker", "--check"]
-      # Include interpreter startup and imports in this deadline. The probe bounds its I/O.
-      interval: 10s
+      # Older release images use their standalone probe during rollback.
+      test: ["CMD-SHELL", "if [ -f /app/tomato/worker_health.py ]; then exec python -S -m tomato.worker_health; else exec python -m tomato.observability.worker --check; fi"]
+      interval: 11s
       timeout: 20s
-      retries: 12
+      retries: 11
       start_period: 10s
 
   refund-agent:
@@ -176,7 +181,10 @@ services:
     depends_on:
       gateway:
         condition: service_healthy
-    healthcheck: *ready
+    healthcheck:
+      <<: *ready
+      interval: 17s
+      retries: 4
 
   eval-worker:
     <<: *backend
@@ -187,19 +195,21 @@ services:
       EVALUATION_TOKEN: ${EVALUATION_TOKEN:-}
       EVALUATION_GATEWAY_URL: ${TOMATO_CONTAINER_EVALUATION_GATEWAY_URL:-http://gateway:8000}
       EVALUATION_CONCURRENCY: ${EVALUATION_CONCURRENCY:-2}
+      EVALUATION_PROVIDER_RPM: ${EVALUATION_PROVIDER_RPM:-}
       EVALUATION_POLL_SECONDS: ${EVALUATION_POLL_SECONDS:-1}
       EVALUATION_RECOVERY_SECONDS: ${EVALUATION_RECOVERY_SECONDS:-5}
       EVALUATION_CLAIM_IDLE_SECONDS: ${EVALUATION_CLAIM_IDLE_SECONDS:-120}
       EVALUATION_REQUEST_SECONDS: ${EVALUATION_REQUEST_SECONDS:-90}
+      WORKER_HEALTH_SOCKET: /tmp/tomato-worker-health.sock
     depends_on:
       <<: *dependencies
       gateway:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-m", "tomato.evaluation_worker", "--check"]
-      interval: 10s
+      test: ["CMD-SHELL", "if [ -f /app/tomato/worker_health.py ]; then exec python -S -m tomato.worker_health; else exec python -m tomato.evaluation_worker --check; fi"]
+      interval: 13s
       timeout: 20s
-      retries: 8
+      retries: 6
       start_period: 10s
 
 volumes:

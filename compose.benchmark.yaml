@@ -1,0 +1,173 @@
+name: tomato-gateway-benchmark
+
+x-backend: &backend
+  image: ${BENCHMARK_BACKEND_IMAGE:-tomato-platform:benchmark}
+  build: .
+  init: true
+
+x-storage: &storage
+  DATABASE_URL: postgresql+asyncpg://bench:isolated-benchmark@db:5432/tomato_benchmark
+  REDIS_URL: redis://redis:6379/0
+
+x-runtime: &runtime
+  <<: *storage
+  API_KEY_PEPPER: benchmark-only-pepper-do-not-use-in-production
+
+x-ready: &ready
+  test: ["CMD", "python", "-S", "-c", "from http.client import HTTPConnection; c=HTTPConnection('127.0.0.1', 8000, timeout=3); c.request('GET', '/readyz'); raise SystemExit(c.getresponse().status != 200)"]
+  interval: 11s
+  timeout: 4s
+  retries: 6
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.2-pg17
+    environment:
+      POSTGRES_DB: tomato_benchmark
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: isolated-benchmark
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bench", "-d", "tomato_benchmark"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7.4.12-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    environment: *storage
+    depends_on:
+      db:
+        condition: service_healthy
+
+  certificate:
+    <<: *backend
+    user: "0:0"
+    volumes:
+      - tls:/tls
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        if [ ! -s /tls/cert.pem ] || ! openssl x509 -checkend 3600 -noout -in /tls/cert.pem; then
+          openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=mock             -addext subjectAltName=DNS:mock -keyout /tls/key.pem -out /tls/cert.pem 2>/dev/null
+        fi
+        chown 10001:10001 /tls/key.pem /tls/cert.pem
+        chmod 0600 /tls/key.pem
+        chmod 0644 /tls/cert.pem
+
+  mock:
+    <<: *backend
+    command: ["uvicorn", "benchmarks.server:mock_app", "--host", "0.0.0.0", "--port", "8443", "--ssl-keyfile", "/tls/key.pem", "--ssl-certfile", "/tls/cert.pem", "--no-access-log"]
+    volumes:
+      - ./benchmarks:/app/benchmarks:ro
+      - tls:/tls:ro
+    environment:
+      BENCHMARK_TTFT_SECONDS: ${BENCHMARK_TTFT_SECONDS:-0.06}
+      BENCHMARK_CHUNK_SECONDS: ${BENCHMARK_CHUNK_SECONDS:-0.11}
+      BENCHMARK_SUSTAINED_CHUNK_SECONDS: ${BENCHMARK_SUSTAINED_CHUNK_SECONDS:-2.0}
+    depends_on:
+      certificate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-S", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://mock:8443/readyz', context=ssl.create_default_context(cafile='/tls/cert.pem'), timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  gateway:
+    <<: *backend
+    command: ["uvicorn", "benchmarks.server:gateway_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    volumes:
+      - ./benchmarks:/app/benchmarks:ro
+      - tls:/tls:ro
+    environment:
+      <<: *runtime
+      AZURE_OPENAI_CHAT_API_KEY: benchmark-upstream-key
+      AZURE_OPENAI_CHAT_BASE_URL: https://mock:8443/azure/
+      GEMINI_CHAT_API_KEY: benchmark-upstream-key
+      GEMINI_CHAT_BASE_URL: https://mock:8443/gemini/
+      PROVIDER_ROUTES: >-
+        [
+          {"provider":"azure_openai","alias":"primary","upstream_model":"bench-primary","priority":1,
+           "price_currency":"USD","input_per_million":"2.50","output_per_million":"15.00"},
+          {"provider":"gemini","alias":"secondary","upstream_model":"bench-secondary","priority":2,
+           "price_currency":"USD","input_per_million":"0.25","output_per_million":"1.50"}
+        ]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mock:
+        condition: service_healthy
+    healthcheck: *ready
+
+  control:
+    <<: *backend
+    command: ["uvicorn", "tomato.control.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *runtime
+      ADMIN_TOKEN: benchmark-only-admin-do-not-use-in-production
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      <<: *ready
+      interval: 13s
+      retries: 5
+
+  trace-worker:
+    <<: *backend
+    command: ["python", "-m", "tomato.observability.worker"]
+    environment:
+      <<: *storage
+      WORKER_HEALTH_SOCKET: /tmp/tomato-worker-health.sock
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "if [ -f /app/tomato/worker_health.py ]; then exec python -S -m tomato.worker_health; else exec python -m tomato.observability.worker --check; fi"]
+      interval: 11s
+      timeout: 20s
+      retries: 11
+
+  driver:
+    <<: *backend
+    profiles: ["driver"]
+    command: ["python", "/app/scripts/benchmark_gateway.py"]
+    environment:
+      <<: *storage
+      ADMIN_TOKEN: benchmark-only-admin-do-not-use-in-production
+      PYTHONPATH: /app
+    volumes:
+      - ./scripts/benchmark_gateway.py:/app/scripts/benchmark_gateway.py:ro
+      - ./benchmarks:/app/benchmarks:ro
+      - tls:/tls:ro
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  database:
+  redis:
+  tls:

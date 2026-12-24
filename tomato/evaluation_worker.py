@@ -4,6 +4,7 @@ import logging
 import signal
 import socket
 import sys
+from math import ceil
 from time import perf_counter
 from uuid import UUID, uuid4
 
@@ -21,16 +22,19 @@ from tomato.evaluations import (
     complete_cell,
     continue_run,
     due_runs,
+    pacing_candidates,
     recover,
 )
 from tomato.gateway.providers.transport import read_limited
 from tomato.runtime import ApiError, open_resources
+from tomato.worker_health import serve_worker_health
 
 STREAM = "tomato:phase4:evaluations"
 GROUP = "tomato-evaluation-workers"
 LOG = logging.getLogger(__name__)
 INSTANCE_HEARTBEAT = f"{HEARTBEAT}:{socket.gethostname()}"
 RESPONSE_LIMIT = 256 * 1024
+PACING_KEY = "tomato:eval:pace:v1"
 
 
 class EvaluationWorker:
@@ -120,13 +124,18 @@ class EvaluationWorker:
             run_id = UUID(raw.decode("ascii") if isinstance(raw, bytes) else raw)
         except (ValueError, TypeError, AttributeError):
             run_id = None
-        if run_id is not None:
+        jobs = []
+        admitted = None
+        if run_id is not None and self.settings.evaluation_provider_rpm:
+            admitted = await self.admit_cells(run_id)
+        if run_id is not None and admitted != []:
             async with self.resources.sessions.begin() as session:
                 jobs = await claim(
                     session,
                     run_id,
                     self.settings.evaluation_concurrency,
                     self.settings.evaluation_request_seconds + 15,
+                    admitted=admitted,
                 )
             async with asyncio.TaskGroup() as tasks:
                 for job in jobs:
@@ -139,6 +148,34 @@ class EvaluationWorker:
             pipe.xack(STREAM, GROUP, stream_id)
             pipe.xdel(STREAM, stream_id)
             await pipe.execute()
+
+    async def admit_cells(self, run_id: UUID) -> list[UUID]:
+        async with self.resources.sessions() as session:
+            candidates = await pacing_candidates(session, run_id)
+        admitted = []
+        deferred = set()
+        for cell_id, provider in candidates:
+            if provider in deferred:
+                continue
+            rpm = self.settings.evaluation_provider_rpm.get(provider)
+            if rpm is not None:
+                # This batch can use at most one permit for any configured provider.
+                deferred.add(provider)
+                try:
+                    async with asyncio.timeout(1):
+                        allowed = await self.resources.redis.set(
+                            f"{PACING_KEY}:{provider}", "1", nx=True, px=ceil(60_000 / rpm)
+                        )
+                except (RedisError, OSError, TimeoutError):
+                    LOG.warning("Evaluation pacing unavailable for provider=%s.", provider)
+                    allowed = False
+                if not allowed:
+                    continue
+            admitted.append(cell_id)
+            if len(admitted) == self.settings.evaluation_concurrency:
+                break
+        # Deferred cells stay queued. The durable next-dispatch sweep revisits them.
+        return admitted
 
     async def once(self):
         async with self.resources.sessions.begin() as session:
@@ -190,6 +227,18 @@ class EvaluationWorker:
                     pass
 
 
+async def ready(resources, client):
+    try:
+        async with asyncio.timeout(3):
+            async with resources.sessions() as session:
+                await session.execute(select(EvaluationRun.id).limit(0))
+            await resources.redis.ping()
+            response = await client.get("/internal/evaluations/models")
+            return response.is_success and bool(await resources.redis.exists(INSTANCE_HEARTBEAT))
+    except (RedisError, SQLAlchemyError, httpx.HTTPError, OSError, TimeoutError):
+        return False
+
+
 async def main():
     settings = EvaluationSettings()
     if settings.evaluation_token is None:
@@ -206,12 +255,8 @@ async def main():
         ) as client,
     ):
         if sys.argv[1:] == ["--check"]:
-            async with asyncio.timeout(3), resources.sessions() as session:
-                await session.execute(select(EvaluationRun.id).limit(0))
-                await resources.redis.ping()
-                response = await client.get("/internal/evaluations/models")
-                if not response.is_success or not await resources.redis.exists(INSTANCE_HEARTBEAT):
-                    raise SystemExit("Evaluation worker or gateway is unready.")
+            if not await ready(resources, client):
+                raise SystemExit("Evaluation worker or gateway is unready.")
             return
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -220,7 +265,8 @@ async def main():
                 loop.add_signal_handler(signum, stop.set)
             except NotImplementedError:
                 signal.signal(signum, lambda *_: loop.call_soon_threadsafe(stop.set))
-        await EvaluationWorker(resources, client, settings).run(stop)
+        async with serve_worker_health(lambda: ready(resources, client)):
+            await EvaluationWorker(resources, client, settings).run(stop)
 
 
 if __name__ == "__main__":

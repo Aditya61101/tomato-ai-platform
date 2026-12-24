@@ -20,6 +20,7 @@ from tomato.gateway.cache import expire_entries
 from tomato.observability.events import TraceEvent
 from tomato.observability.publisher import STREAM
 from tomato.runtime import open_resources
+from tomato.worker_health import serve_worker_health
 
 GROUP = "tomato-trace-workers"
 DEAD_LETTER = "tomato:phase2:traces:dead"
@@ -190,19 +191,26 @@ async def reconcile_periodically(
         await wait_for_stop(stop, interval)
 
 
+async def ready(resources) -> bool:
+    try:
+        async with asyncio.timeout(3):
+            async with resources.sessions() as session:
+                await session.execute(select(Trace.details).limit(0))
+                await session.execute(select(TraceAttempt.request_id).limit(0))
+                await session.execute(select(UsageReservation.id).limit(0))
+                await session.execute(select(SemanticEntry.id).limit(0))
+            await resources.redis.ping()
+        return True
+    except (RedisError, SQLAlchemyError, OSError, TimeoutError):
+        return False
+
+
 async def main() -> None:
     settings = InfrastructureSettings()
     if sys.argv[1:] == ["--check"]:
-        async with (
-            asyncio.timeout(3),
-            open_resources(settings) as resources,
-            resources.sessions() as session,
-        ):
-            await session.execute(select(Trace.details).limit(0))
-            await session.execute(select(TraceAttempt.request_id).limit(0))
-            await session.execute(select(UsageReservation.id).limit(0))
-            await session.execute(select(SemanticEntry.id).limit(0))
-            await resources.redis.ping()
+        async with open_resources(settings) as resources:
+            if not await ready(resources):
+                raise SystemExit("Trace worker dependencies are unready.")
         return
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -211,7 +219,11 @@ async def main() -> None:
             loop.add_signal_handler(signum, stop.set)
         except NotImplementedError:
             signal.signal(signum, lambda *_: loop.call_soon_threadsafe(stop.set))
-    async with open_resources(settings) as resources, asyncio.TaskGroup() as tasks:
+    async with (
+        open_resources(settings) as resources,
+        serve_worker_health(lambda: ready(resources)),
+        asyncio.TaskGroup() as tasks,
+    ):
         tasks.create_task(TraceWorker(resources.redis, resources.sessions, settings).run(stop))
         tasks.create_task(
             reconcile_periodically(

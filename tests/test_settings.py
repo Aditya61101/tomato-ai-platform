@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from tests.conftest import PROVIDER_CONFIG, ROUTES, SERVICE_CONFIG
+from tomato.config import EvaluationSettings
 from tomato.control.app import ControlSettings
 from tomato.gateway.providers.config import GatewaySettings
 
@@ -33,6 +34,23 @@ def test_defaults(monkeypatch):
     assert settings.cache_similarity_threshold == 0.80
     monkeypatch.setenv("CACHE_SIMILARITY_THRESHOLD", "0.95")
     assert GatewaySettings(_env_file=None, **SERVICE_CONFIG).cache_similarity_threshold == 0.95
+
+
+def test_evaluation_pacing_configuration(monkeypatch):
+    monkeypatch.delenv("EVALUATION_PROVIDER_RPM", raising=False)
+    assert EvaluationSettings(_env_file=None, **SERVICE_CONFIG).evaluation_provider_rpm == {}
+    monkeypatch.setenv("EVALUATION_PROVIDER_RPM", '{"gemini":10,"azure_openai":22}')
+    settings = EvaluationSettings(_env_file=None, **SERVICE_CONFIG)
+    assert settings.evaluation_provider_rpm == {"gemini": 10, "azure_openai": 22}
+    for invalid in (
+        {"gemini": 0},
+        {"openai": 6001},
+        {"gemini": True},
+        {"Gemini": 10},
+        {"gemini": "10"},
+    ):
+        with pytest.raises(ValidationError):
+            EvaluationSettings(_env_file=None, evaluation_provider_rpm=invalid, **SERVICE_CONFIG)
 
 
 def test_embedding_timeout_defaults_and_environment_overrides(monkeypatch):

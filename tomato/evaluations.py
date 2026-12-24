@@ -206,20 +206,34 @@ async def run_lock(session, run_id):
     )
 
 
-async def claim(session, run_id, concurrency, lease_seconds):
+def queued_cells(run_id):
+    return (
+        select(EvaluationCell)
+        .where(EvaluationCell.run_id == run_id, EvaluationCell.status == "queued")
+        .order_by(
+            EvaluationCell.case_identifier, EvaluationCell.prompt_version, EvaluationCell.model
+        )
+    )
+
+
+async def pacing_candidates(session, run_id):
+    run = await session.get(EvaluationRun, run_id)
+    if run is None or run.status not in ("queued", "running"):
+        return []
+    rows = await session.execute(
+        queued_cells(run_id).with_only_columns(EvaluationCell.id, EvaluationCell.model)
+    )
+    return [(cell_id, run.deployments[alias]["provider"]) for cell_id, alias in rows]
+
+
+async def claim(session, run_id, concurrency, lease_seconds, *, admitted=None):
     run = await run_lock(session, run_id)
     if run is None or run.status not in ("queued", "running"):
         return []
-    cells = (
-        await session.scalars(
-            select(EvaluationCell)
-            .where(EvaluationCell.run_id == run.id, EvaluationCell.status == "queued")
-            .order_by(
-                EvaluationCell.case_identifier, EvaluationCell.prompt_version, EvaluationCell.model
-            )
-            .limit(concurrency)
-        )
-    ).all()
+    query = queued_cells(run_id)
+    if admitted is not None:
+        query = query.where(EvaluationCell.id.in_(admitted))
+    cells = (await session.scalars(query.limit(concurrency))).all()
     if not cells:
         return []
     stamp = await now(session)

@@ -84,6 +84,14 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 | Deployment follow-up | Production guard validation, stage-aware recovery, preservation of the previous release marker, post-bootstrap backups and private readiness passed local regression checks. A real Compose release restored an initialized archive to a disposable database and reported private backend failure while the edge stayed live. [Follow-up evidence](reports/PHASE_6B_REPORT.md#deployment-follow-up) |
 | GCE and ACME | Pending VM provisioning, public ingress and incognito smoke, live certificate issuance and renewal rehearsal. |
 
+## Phase 6C performance hardening
+
+| Check | Evidence |
+| --- | --- |
+| Evaluation pacing and regressions | Distributed Redis admission, spacing, independent provider progress, cancellation, failure handling and configuration pass the evaluation checks. The full locked suite passed 324 non-live tests against isolated PostgreSQL/pgvector and Redis. Five live tests were deselected and zero selected tests were skipped. [Performance report](reports/PERFORMANCE_HARDENING_REPORT.md#verify-and-roll-back) |
+| Idle CPU and readiness | Paired Docker Desktop samples measured combined mean container CPU of 135.73% before and 25.51% after. Both worker probes failed during an isolated Redis outage and recovered afterward. Eight services reached readiness with the preceding backend image under the updated Compose configuration. [Performance report](reports/PERFORMANCE_HARDENING_REPORT.md#idle-cpu) |
+| 50 open gateway streams | The final isolated benchmark completed 400/400 measured requests across two trials, reaching 50 open streams in each. All 450 gateway requests including warm-up reconciled with traces and confirmed ledger entries. Gateway-added p95 was 3,641 and 4,014 ms. The 50 ms target remains unmet. [Benchmark report](benchmarks/GATEWAY_LOAD_TEST.md#sustained-comparison) |
+
 ## Final submission checklist
 
 | Requirement | Evidence or remaining action |
@@ -102,5 +110,5 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 | Mandatory M1–M8 | Local and operator live evidence is recorded above and in the phase reports. Phase 6B covers deployed runtime verification. |
 | Live deployment and incognito check | Phase 6B. Submit the live link and keep it available through the period specified by the competition. [Published rules](https://acciojob.com/aiopen/rules) |
 | Mobile usability | Desktop and mobile Playwright workflows passed with mocked APIs. Repeat over deployed ingress in Phase 6B. |
-| Final load-test results | Phase 6C. Publish hardware, baseline, workload and measured p95 gateway overhead. |
+| Final load-test results | Published with hardware, workload, concurrency, integrity checks and all comparable trial results. The under-50 ms p95 target remains unmet. [Benchmark report](benchmarks/GATEWAY_LOAD_TEST.md) |
 | Walkthrough | Use the [architecture answers](../ARCHITECTURE.md#walkthrough), phase evidence and Phase 6C measurements. |
