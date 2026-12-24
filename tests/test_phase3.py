@@ -243,6 +243,32 @@ async def test_provider_receives_redacted_nested_values_without_cache_or_log_exp
             assert sensitive not in caplog.text and sensitive not in event.model_dump_json()
 
 
+async def test_hindi_pii_never_reaches_provider_or_embedding(stack, caplog):
+    async with stack(embedding_factory=MockEmbedding, **CACHE_CONFIG) as (
+        app,
+        client,
+        _,
+        admin,
+        providers,
+        _,
+    ):
+        team, _, key = await provision(admin)
+        sensitive = ("९८७६५४३२१०", "२३४५ ६७८९ ०१२३", "ABCDE१२३४F", "उदाहरण@नमूना.भारत")
+        raw = "फ़ोन " + " आधार ".join(sensitive)
+        response = await chat(client, key, messages=prompt(raw))
+        assert response.status_code == 200
+        (request,) = [request for provider in providers for request, _ in provider.requests]
+        forwarded = request.messages[0].content
+        assert all(f"[{kind}]" in forwarded for kind in ("PHONE", "AADHAAR", "PAN", "EMAIL"))
+        assert not app.state.embedding.calls
+        (event,) = app.state.trace_publisher.events
+        assert event.details.redactions == {"PHONE": 1, "AADHAAR": 1, "PAN": 1, "EMAIL": 1}
+        assert event.details.cache_reason == "pii"
+        assert len((await usage(admin, team))["attempts"]) == 1
+        for value in sensitive:
+            assert value not in forwarded + caplog.text + event.model_dump_json()
+
+
 @pytest.mark.parametrize(
     ("left", "right"),
     [

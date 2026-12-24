@@ -8,10 +8,41 @@ from dataclasses import dataclass
 from tomato.contracts.chat import ChatRequest
 from tomato.runtime import ApiError
 
-EMAIL_LOCAL = r"A-Z0-9.!#$%&'*+/=?^_\x60{|}~-"
+# Devanagari letters/marks/digits; exclude danda punctuation from address matches.
+HINDI = r"\u0900-\u0963\u0966-\u097f"
+EMAIL_LOCAL = rf"A-Z0-9{HINDI}.!#$%&'*+/=?^_\x60{{|}}~-"
+EMAIL_DOMAIN = rf"A-Z0-9{HINDI}-"
+HINDI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+DIGIT_WORDS = {
+    "शून्य": "0",
+    "जीरो": "0",
+    "ज़ीरो": "0",
+    "एक": "1",
+    "दो": "2",
+    "तीन": "3",
+    "चार": "4",
+    "पांच": "5",
+    "पाँच": "5",
+    "छह": "6",
+    "छः": "6",
+    "सात": "7",
+    "आठ": "8",
+    "नौ": "9",
+}
+# Require a PII label for individual spoken digits, not ordinary number words.
+DIGIT_TOKEN = r"(?:[0-9]|" + "|".join(DIGIT_WORDS) + ")"
+SPOKEN_NUMBER = rf"{DIGIT_TOKEN}(?:[ -]+{DIGIT_TOKEN}){{9,11}}"
+HINDI_NUMBER = re.compile(
+    rf"(?<![\w{HINDI}])(?P<label>"
+    r"(?P<phone>फ़ोन|फोन|मोबाइल|दूरभाष|संपर्क)|(?P<aadhaar>आधार कार्ड|आधार))"
+    r"(?: +(?:नंबर|नम्बर|संख्या))?(?: +है)? *(?:[:=] *)?"
+    rf"(?P<number>{SPOKEN_NUMBER})(?![\w{HINDI}]|[ -]+{DIGIT_TOKEN}(?![\w{HINDI}]))"
+)
 PATTERNS = (
     (
-        re.compile(rf"(?<![{EMAIL_LOCAL}])[{EMAIL_LOCAL}]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", re.I),
+        re.compile(
+            rf"(?<![{EMAIL_LOCAL}])[{EMAIL_LOCAL}]+@[{EMAIL_DOMAIN}]+(?:\.[{EMAIL_DOMAIN}]+)+", re.I
+        ),
         "EMAIL",
     ),
     (re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", re.I), "PAN"),
@@ -83,7 +114,27 @@ class Inspection:
         safe = normalized(unescaped)
         if match_topics:
             self.check_topics(safe)
+        safe = safe.translate(HINDI_DIGITS)
         changed = False
+
+        def redact_spoken(match):
+            nonlocal changed
+            digits = "".join(
+                DIGIT_WORDS.get(token, token) for token in re.split(r"[ -]+", match["number"])
+            )
+            category = "PHONE" if match["phone"] else "AADHAAR"
+            valid = (
+                re.fullmatch(r"[6-9][0-9]{9}", digits)
+                if category == "PHONE"
+                else re.fullmatch(r"[2-9][0-9]{11}", digits)
+            )
+            if not valid:
+                return match[0]
+            changed = True
+            self.counts[category] += 1
+            return match["label"] + " [" + category + "]"
+
+        safe = HINDI_NUMBER.sub(redact_spoken, safe)
         for pattern, category in PATTERNS:
             safe, count = pattern.subn(f"[{category}]", safe)
             if count:

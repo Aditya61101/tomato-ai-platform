@@ -13,7 +13,8 @@ from tomato.gateway.cache_intent import informational_intent
 from tomato.gateway.routing.candidates import signature
 from tomato.gateway.routing.engine import Execution
 
-VERSION = 2
+# The Hindi PII policy changes which inputs/outputs are safe to cache.
+VERSION = 3
 MAX_NEIGHBORS = 5
 
 
