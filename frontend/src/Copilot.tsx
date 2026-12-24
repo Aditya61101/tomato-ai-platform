@@ -77,14 +77,14 @@ export function Copilot() {
         <div className="ml-auto w-fit max-w-[88%] bg-[#17453c] text-white rounded-2xl p-3 whitespace-pre-wrap break-words">{question}</div>
         {error ? <p role="alert">{error}</p> : response ? <div className="max-w-3xl grid gap-2">
           <p className="whitespace-pre-wrap break-words">{response.answer}</p>
-          <details className="text-sm min-w-0">
+          {(response.tools.length > 0 || response.gateway_request_ids.length > 0) ? <details className="text-sm min-w-0">
             <summary className="cursor-pointer text-muted-foreground">
               {response.tools.map(t => t.name + " · " + t.latency_ms + " ms").join(", ") || "No tool used"} · Gateway traces
             </summary>
             <pre className="whitespace-pre-wrap break-all bg-stone-50 rounded-xl p-3 text-xs">{JSON.stringify({
               gateway_request_ids: response.gateway_request_ids, tools: response.tools,
             }, null, 2)}</pre>
-          </details>
+          </details> : <small className="text-muted-foreground">No tool or gateway request used</small>}
         </div> : <p role="status">Checking platform data…</p>}
       </div>)}
     </div>

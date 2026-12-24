@@ -113,7 +113,7 @@ docker compose -f platform_mcp/compose.yaml exec -T -e VERIFY_COPILOT_REDIS=1 pl
 ~~~
 
 The optional Redis check creates a random conversation, checks its TTL, six-turn
-bound, concurrent-turn conflict and deletion, then removes its own keys. It
+bound, concurrent-turn conflict actual expiry and deletion, then removes its own keys. It
 simulates the gateway. The ordinary build runs verify.py and verify_chat.py
 without external services. Run npm test in frontend for the browser checks.
 
@@ -129,16 +129,25 @@ have incurred usage. No automatic browser retry occurs.
 
 Each turn discovers read-only tools using the internal MCP client. A gateway
 completion selects one of five allowed tools. The backend checks its arguments
-against the discovered schema and calls MCP for fresh data. A second gateway
-completion summarizes the result. Unsupported or ambiguous selections return
-a clarification without accepting free-form operational claims. Both calls
-bypass response caching and retain normal budget enforcement and tracing.
+against the discovered schema and calls MCP for fresh data. Recognized missing-reference, write and credential requests are declined before
+model planning. Other turns validate the planned tool, team and period before
+execution. Common spend, budget, rate and provider answers are formatted directly
+from the fresh tool result. Other supported questions use a second gateway
+completion for summarization. Gateway calls bypass response caching and retain
+normal budget enforcement and tracing. A turn can therefore have zero, one or
+two gateway request IDs. The UI shows when no gateway request was used.
 get_platform_metrics and get_provider_metrics accept an optional team_id.
 Questions can send up to 100 directory entries and selected operational facts
 through the gateway to the configured providers. Only use with authorized data.
 
-Redis holds the last six successful selections, typed arguments and relevant
-team references for 30 minutes of inactivity. A 90-second per-conversation
+Redis holds the last six successful selections, typed arguments, team IDs and
+display names, supported period labels and provider identities for 30 minutes
+of inactivity. A single top-ranked team or a team-scoped result establishes
+the next referent. Platform-wide and multi-team results clear the singular
+referent. Monthly budget reads preserve the previous analytics period for the
+same team. Related rolling-period queries recalculate their actual bounds at
+execution time. They are not frozen historical snapshots. The v2 key prefix
+invalidates earlier conversation state and old keys expire naturally. A 90-second per-conversation
 lease serializes turns. Keys use an HMAC of the conversation UUID under the
 admin credential. The console has one shared admin identity. Random conversation
 IDs separate tabs, and administrators sharing a credential have the same
@@ -156,3 +165,40 @@ Calendar days use IST and monthly team budgets use UTC. Answers are model
 summaries and can be wrong. The expanded tool result is authoritative.
 Multi-tool joins in one turn, transcript restoration and arbitrary date ranges
 are outside this implementation.
+
+
+### Conversational refinement verification
+
+The operator observed a fresh conversation incorrectly resolving "that team"
+by ranking yesterday's spend. The revised code refuses this request without
+a gateway completion or MCP data call. The planner is still useful for
+natural language, but cannot replace an explicit reference with a different
+team or a different metric on recognized request patterns.
+
+The monthly usage tool now exposes the existing control response's budget_inr
+and budget_tokens fields additively. Confirmed consumption is confirmed_inr
+divided by the configured budget when positive. Remaining budget is the
+control plane's authoritative value, including holds and unpriced constraints.
+The chat shows human-friendly estimates at two decimal places for ordinary
+amounts, preserves microcharges, and leaves exact amounts in expanded results.
+Rates are displayed as percentages. Provider breakdowns and analytics windows
+use display names and IST timestamps.
+
+The offline protocol and ASGI integration scripts passed with synthetic
+control, model and Redis responses. The frontend TypeScript and Vite build
+passed. The expanded Playwright scenario could not start Chromium in the
+execution environment (the installed launcher lacked its executable).
+The real Redis and paid provider reruns are still operator verification steps.
+The optional Redis test now expires a fresh random conversation in addition
+to checking deletion. No paid provider requests were made.
+
+Rebuild only the sidecar, restart the frontend, then rerun verify_chat.py with
+VERIFY_COPILOT_REDIS=1 and the acceptance walkthrough. After clearing, ask
+"How much budget does that team have remaining?" The response should request a
+name or ID, with no tool or gateway request. Check write/credential refusals
+and compare a monthly budget with holds to the Explorer result.
+
+The intent checks are conservative English patterns, not a universal intent
+classifier. Unrecognized paraphrases may need clarification and model-planned
+answers remain fallible. There is no new persistent chat transcript or model
+call. One-tool turns, supported period labels and read-only boundaries remain.

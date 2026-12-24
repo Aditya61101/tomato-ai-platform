@@ -90,7 +90,8 @@ def build(token, admin, host, transport=None):
         data = await read(f"teams/{team_id}/usage", limit=1)
         return select(
             data,
-            "team_id window_start window_timezone confirmed_inr confirmed_tokens "
+            "team_id window_start window_timezone budget_inr budget_tokens "
+            "confirmed_inr confirmed_tokens "
             "reserved_inr reserved_tokens unconfirmed_inr unconfirmed_tokens "
             "remaining_inr remaining_tokens unpriced_attempts",
         )

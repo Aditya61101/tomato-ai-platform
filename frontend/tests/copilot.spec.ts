@@ -11,6 +11,10 @@ test("Copilot keeps one conversation and clears it explicitly", async ({ page })
     expect(req.headers().authorization).toBe("Bearer sample");
     ids.push(req.postDataJSON().conversation_id);
     if (req.method() === "DELETE") return route.fulfill({ json: { cleared: true } });
+    if (req.postDataJSON().message === "How much budget does that team have remaining?") {
+      return route.fulfill({ json: { answer: "Which team would you like me to check?",
+        tools: [], gateway_request_ids: [] } });
+    }
     return route.fulfill({ json: { answer: "Support spent ₹12.", gateway_request_ids: ["trace-one"],
       tools: [{ name: "rank_teams_by_spend", latency_ms: 20, arguments: {}, result: {} }] } });
   });
@@ -34,4 +38,11 @@ test("Copilot keeps one conversation and clears it explicitly", async ({ page })
   await expect(page.getByText("Ask about your gateway")).toBeVisible();
   expect(ids).toHaveLength(3);
   expect(new Set(ids).size).toBe(1);
+  await input.fill("How much budget does that team have remaining?");
+  await input.press("Enter");
+  await expect(page.getByText("Which team would you like me to check?")).toBeVisible();
+  await expect(page.getByText("No tool or gateway request used")).toBeVisible();
+  await expect(page.locator("summary")).toHaveCount(0);
+  expect(ids).toHaveLength(4);
+  expect(ids[3]).not.toBe(ids[0]);
 });

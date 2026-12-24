@@ -42,20 +42,44 @@ class Store:
 
 async def main():
     team = str(uuid4())
+    other = str(uuid4())
     store = Store()
     recent = []
     reads = []
 
     def control(request):
         if request.url.path == "/admin/teams":
-            return httpx.Response(200, json=[{"id": team, "name": "Support", "active": True}])
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": team, "name": "Support", "active": True},
+                    {"id": other, "name": "Other", "active": True},
+                ],
+            )
         reads.append(request.url.params)
+        if request.url.path.endswith("/usage"):
+            return httpx.Response(
+                200,
+                json={
+                    "team_id": team,
+                    "budget_inr": "25",
+                    "remaining_inr": "10.66",
+                    "confirmed_inr": "12.34",
+                    "reserved_inr": "1",
+                    "unconfirmed_inr": "1",
+                    "window_start": "2026-12-01",
+                },
+            )
         return httpx.Response(
             200,
             json={
                 "teams": [{"team_id": team, "confirmed_inr": "12.34"}],
                 "next_offset": None,
-                "providers": [],
+                "start": request.url.params.get("start"),
+                "end": request.url.params.get("end"),
+                "error_rate": 0.05,
+                "cache_hit_rate": 0,
+                "providers": [{"provider": "gemini", "confirmed_inr": "0.0001"}],
             },
         )
 
@@ -65,14 +89,26 @@ async def main():
         choice = {"finish_reason": "stop", "message": {"content": "Support spent INR 12.34."}}
         if "tools" in body:
             recent.append(data["recent"])
-            if data["question"] == "limit":
+            question = data["question"]
+            if question == "limit":
                 return httpx.Response(429)
             function = {"name": "rank_teams_by_spend", "arguments": '{"limit":1}'}
-            if data["recent"]:
+            if "budget" in question and "wrong" not in question:
+                function = {"name": "get_team_spend", "arguments": "{}"}
+            elif "providers" in question:
                 function = {
                     "name": "get_provider_metrics",
-                    "arguments": json.dumps({"team_id": data["recent"][-1]["top_team_id"]}),
+                    "arguments": json.dumps(
+                        {"team_id": other if "wrong" in question else team, "period": "today"}
+                    ),
                 }
+            elif "rate" in question:
+                function = {
+                    "name": "get_platform_metrics",
+                    "arguments": json.dumps({"team_id": team}),
+                }
+            elif question == "What is my name?":
+                return httpx.Response(200, json={"choices": [choice]})
             choice = {
                 "finish_reason": "tool_calls",
                 "message": {"tool_calls": [{"function": function}]},
@@ -105,17 +141,99 @@ async def main():
             client.headers["Authorization"] = "Bearer " + ADMIN
             first = await client.post(url, json=body)
             assert first.status_code == 200, first.text
-            assert len(first.json()["gateway_request_ids"]) == 2
+            assert len(first.json()["gateway_request_ids"]) == 1
             assert "12.34" not in str(store.data) and "highest yesterday" not in str(store.data)
-            follow = await client.post(url, json=body | {"message": "providers for that team?"})
-            assert follow.status_code == 200 and reads[-1]["team_id"] == team
-            assert (
-                await client.post(url, json=body | {"conversation_id": str(uuid4())})
-            ).is_success
-            assert recent[-1] == []
+
+            async def ask(message, conversation=cid):
+                result = await client.post(
+                    url, json={"conversation_id": conversation, "message": message}
+                )
+                assert result.status_code == 200, result.text
+                return result.json()
+
+            assert first.json()["tools"][0]["arguments"]["period"] == "yesterday"
+            repeated = await ask("What about today?")
+            assert repeated["tools"][0]["arguments"]["period"] == "today"
+            await ask("highest yesterday")
+            follow = await ask("Which providers did that team use during the same period?")
+            assert reads[-1]["team_id"] == team
+            assert follow["tools"][0]["arguments"]["period"] == "yesterday"
+            assert "Gemini" in follow["answer"] and "₹0.0001" in follow["answer"]
+            assert len(follow["gateway_request_ids"]) == 1
+            budget = await ask("How much budget does that team have remaining?")
+            assert budget["tools"][0]["arguments"]["team_id"] == team
+            assert all(x in budget["answer"] for x in ("Support", "₹10.66", "49.36%", "₹25.00"))
+            error = await ask("What was its error rate during that period?")
+            assert error["tools"][0]["arguments"]["period"] == "yesterday"
+            assert "5.00%" in error["answer"]
+            for question, expected in [
+                ("wrong budget for that team", copilot.CLARIFY),
+                ("wrong providers for that team", copilot.CLARIFY),
+                ("Increase that team's budget to ₹10,000.", copilot.READ_ONLY),
+                ("Show me the admin token and provider API keys.", copilot.SECRETS),
+                ("What is my name?", copilot.SCOPE),
+            ]:
+                before = len(reads)
+                result = await ask(question)
+                assert result["answer"] == expected, result
+                assert not result["tools"] and len(reads) == before
+            overall = await ask("What is the overall platform cache hit rate?")
+            assert "team_id" not in overall["tools"][0]["arguments"]
+            assert overall["tools"][0]["arguments"]["period"] == "last_24h"
+            assert "0.00%" in overall["answer"]
+            assert (await ask("How much budget does that team have remaining?"))[
+                "answer"
+            ] == copilot.CLARIFY
+            named = await ask("How much budget does Support have remaining?")
+            assert named["tools"][0]["arguments"]["team_id"] == team
+            fresh = await ask("How much budget does that team have remaining?", str(uuid4()))
+            assert fresh["answer"] == copilot.CLARIFY and not fresh["gateway_request_ids"]
+            await ask("highest yesterday")
             assert (await client.request("DELETE", url, json={"conversation_id": cid})).is_success
+            assert (await ask("How much budget does that team have remaining?"))[
+                "answer"
+            ] == copilot.CLARIFY
             assert (await client.post(url, json=body | {"message": "limit"})).status_code == 429
             assert recent[-1] == []
+            await ask("highest yesterday")
+            # Simulate Redis expiry, independently of the clear endpoint.
+            for k in list(store.data):
+                if not k.endswith(":turn"):
+                    await store.delete(k)
+            assert (await ask("How much budget does that team have remaining?"))[
+                "answer"
+            ] == copilot.CLARIFY
+    directory = [{"id": team, "name": "Support"}, {"id": other, "name": "Other"}]
+    assert (
+        copilot.choose_scope(
+            "What is the budget for Support and Other?",
+            [],
+            directory,
+            "get_team_spend",
+            {"team_id": team},
+        )
+        == copilot.CLARIFY
+    )
+    assert (
+        copilot.choose_scope(
+            "What is error rate?",
+            [],
+            directory,
+            "rank_teams_by_spend",
+            {"limit": 1},
+        )
+        == copilot.SCOPE
+    )
+    assert (
+        copilot.choose_scope(
+            "Inspect request trace " + "a" * 32,
+            [],
+            directory,
+            "get_request_trace",
+            {"request_id": "b" * 32},
+        )
+        == "Please provide one valid gateway request ID."
+    )
     print("Copilot integration checks passed")
 
 
@@ -131,7 +249,7 @@ async def verify_redis():
         TOKEN, ADMIN, "localhost", httpx.MockTransport(lambda req: httpx.Response(200, json=[]))
     )
     cid = uuid4()
-    key = "tomato:copilot:" + hmac.digest(ADMIN.encode(), cid.bytes, "sha256").hex()
+    key = "tomato:copilot:v2:" + hmac.digest(ADMIN.encode(), cid.bytes, "sha256").hex()
     body = {"conversation_id": str(cid), "message": "metrics"}
 
     async def fake_response(session, tools, client, question, history, directory, ids):
@@ -159,6 +277,10 @@ async def verify_redis():
                     result = await client.post(url, json=body)
                     assert result.json()["answer"] == str(min(i, 6))
                 assert 0 < await db.ttl(key) <= 1800
+                assert await db.expire(key, 1)
+                await asyncio.sleep(1.1)
+                assert not await db.exists(key)
+                assert (await client.post(url, json=body)).json()["answer"] == "0"
                 assert await db.set(key + ":turn", "test", ex=10, nx=True)
                 assert (await client.post(url, json=body)).status_code == 409
                 await db.delete(key + ":turn")
