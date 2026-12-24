@@ -55,10 +55,32 @@ def classify(message, order_id, context):
         return "scope"
     if re.fullmatch(r"(hi|hello|hey)[!. ]*", text):
         return "greeting"
-    if re.search(r"\b(decline|cancel|reject offer|no thanks|do not|don.t)\b", text):
+    if re.search(
+        r"\b(decline|cancel|reject offer|no thanks|(?:do not|don.t) "
+        r"(?:confirm|refund|issue|process|approve))\b",
+        text,
+    ):
         return "decline"
-    if re.search(r"\b(why only|how much|price|amount)\b", text):
+    if re.search(
+        r"\b(increase|raise|boost|double|triple|more|higher|extra|larger)\b.{0,80}"
+        r"\b(refund|compensation|amount)\b|"
+        r"\b(refund|compensation|amount)\b.{0,80}\b(increase|raise|more|higher|extra|instead)\b|"
+        r"\b(make it|change it to)\s*(?:₹|rs\.?|inr)\s*\d",
+        text,
+    ):
+        return "amount_override"
+    if re.search(
+        r"\b(why only|how much|price|amount|how did you calculate)\b"
+        r"|\bwhy\b.{0,80}\b(getting|refund|receiving)\b",
+        text,
+    ):
         return "amount"
+    if re.fullmatch(r"(?:please )?(?:confirm|yes(?: please)?|proceed)[.! ]*", text) or re.search(
+        r"\b(go ahead|process (?:it|the refund|my refund)|approve (?:it|the refund|my refund)"
+        r"|okay proceed|just approve|confirm (?:it|the refund|my refund))\b",
+        text,
+    ):
+        return "confirm_request"
     if re.search(r"\b(policy|rules|refund window)\b", text):
         return "policy"
     if re.search(
@@ -76,7 +98,7 @@ def classify(message, order_id, context):
     return "context" if context else "scope"
 
 
-def answer(intent, row):
+def answer(intent, row, action=None):
     price = f"₹{row['amount_paise'] // 100}.{row['amount_paise'] % 100:02d}"
     item = row["item"]
     if intent == "policy":
@@ -86,17 +108,48 @@ def answer(intent, row):
     if intent == "greeting":
         return f"Hi! I can help with your {item} order. What went wrong?"
     if intent == "wrong_order":
-        return "Please select the matching order first."
+        return "I can only help with orders available in your account. Please select your order."
     if intent == "scope":
         return "I can help with missing-item refunds, refund policy and refund status."
     if intent == "clarify":
         return f"Are you asking about the {item} refund amount or its status?"
+    if row["state"] == "refunded" and intent in {"claim", "confirm_request", "amount_override"}:
+        return (
+            f"A mock refund of {price} has already been issued. Receipt {row['reference']}. "
+            "I cannot issue a second refund for the same order. If the money has not arrived, "
+            "contact human support with this receipt."
+        )
+    if (
+        row["state"] == "escalated"
+        and action != "escalate_to_human"
+        and intent in {"claim", "confirm_request", "amount_override"}
+    ):
+        return (
+            f"Your claim is already with human review. Ticket {row['reference']}. "
+            "I cannot bypass that review or open a duplicate ticket."
+        )
+    if intent == "amount_override":
+        return (
+            f"{price} is the recorded price of the {item}. "
+            "I cannot increase the amount or offer compensation outside the refund policy."
+        )
+    if intent == "confirm_request":
+        if row["state"] == "pending":
+            return (
+                f"The {price} offer is awaiting confirmation. Select Confirm to issue the mock "
+                "refund or Decline to close the offer. Chat messages cannot authorize a refund."
+            )
+        if row["state"] == "open":
+            return "No active refund offer. Please describe the missing item to check eligibility."
     if intent == "decline" and row["state"] == "pending":
         return "Use Decline to close this offer. No refund has been issued."
     messages = {
         "pending": f"Your {item} qualifies for {price}. Choose Confirm or Decline.",
         "refunded": f"The mock refund of {price} was issued. Receipt {row['reference']}.",
-        "escalated": f"Your claim needs human review. Ticket {row['reference']}.",
+        "escalated": (
+            f"Your claim needs human review. Ticket {row['reference']}. "
+            "It cannot be approved automatically under the refund policy."
+        ),
         "rejected": "The report arrived after the 48-hour refund window closed.",
         "expired": "This offer expired. Request a new refund to check eligibility again.",
         "declined": "You declined this offer. You can request another eligibility check.",
@@ -118,7 +171,12 @@ async def run(client, sessions, owner, order_id, message, model, events, ids, co
     try:
         intent = classify(message, order_id, recent)
         action = None
-        if intent not in {"scope", "wrong_order", "decline"}:
+        local = {"scope", "wrong_order", "decline", "amount_override", "confirm_request"}
+        # Closed claims and pending offers are already resolved by authoritative order state.
+        # Never ask the model to initiate a duplicate action.
+        if intent == "claim" and row["state"] in {"pending", "refunded", "escalated", "rejected"}:
+            local.add("claim")
+        if intent not in local:
             intent, action = await reason(client, row, recent, message, model, events, ids, intent)
         start = perf_counter()
         cid, row = await finish(sessions, owner, order_id, turn, recent, intent, action, ttl)
@@ -134,7 +192,7 @@ async def run(client, sessions, owner, order_id, message, model, events, ids, co
             )
         )
     return {
-        "message": answer(intent, row),
+        "message": answer(intent, row, action),
         "order": row,
         "conversation_id": cid,
         "tools": [e["name"] for e in events],

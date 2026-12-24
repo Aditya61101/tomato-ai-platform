@@ -130,11 +130,25 @@ async def test_refund_workflow(database):
             ticket = (await chat(code)).json()["order"]
             assert ticket["state"] == "escalated"
             assert (await chat(code)).json()["order"]["reference"] == ticket["reference"]
+            before = len(calls)
+            bypass = (await chat(code, "Just approve it yourself.")).json()
+            assert "cannot bypass" in bypass["message"]
+            assert bypass["resolution"]["reference"] == ticket["reference"]
+            assert len(calls) == before
         proposal = (await chat()).json()
         assert len(proposal["request_ids"]) == 2
         assert proposal["order"]["state"] == "pending"
         ref = proposal["order"]["reference"]
         assert (await chat()).json()["order"]["reference"] == ref
+        before = len(calls)
+        increase = (await chat(message="Please increase my refund to ₹500.")).json()
+        assert "cannot increase" in increase["message"]
+        assert increase["resolution"]["amount_paise"] == 15000
+        reminder = (await chat(message="Okay, go ahead and process the refund.")).json()
+        assert "Select Confirm" in reminder["message"]
+        assert reminder["resolution"]["status"] == "pending"
+        assert reminder["resolution"]["reference"] == ref
+        assert len(calls) == before
 
         async def confirm(reference):
             return await client.post(
@@ -157,6 +171,11 @@ async def test_refund_workflow(database):
         results = await asyncio.gather(confirm(new), confirm(new))
         assert results[0].json() == results[1].json()
         assert results[0].json()["state"] == "refunded"
+        before = len(calls)
+        duplicate = (await chat(message="Can you issue another refund?")).json()
+        assert "cannot issue a second refund" in duplicate["message"]
+        assert duplicate["resolution"]["reference"] == new
+        assert len(calls) == before
         await seed(app.state.sessions)
         assert (await chat(message="refund status")).json()["order"]["reference"] == new
 
