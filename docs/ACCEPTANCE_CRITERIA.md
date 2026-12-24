@@ -81,6 +81,7 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 | Public evaluator protection | The locked suite checks provisioning pause, body bounds, atomic per-IP and global rolling admission, durable team capacity and aggregate accounting across different teams. Existing zero-budget, RPM and Bearer behavior remains covered. |
 | Refund readiness | Backend session isolation and confirmation contracts are covered by the locked suite. The console and refund browser suite passed six cases. |
 | Local release checks | Eight services reached readiness in the isolated release. Two client IPs retained separate rate buckets through both proxies, and spoofed headers did not bypass the limit. Mock SSE and its durable ledger entry and trace were verified. [Phase 6B.1 report](reports/PHASE_6B_REPORT.md) |
+| Deployment follow-up | Production guard validation, stage-aware recovery, preservation of the previous release marker, post-bootstrap backups and private readiness passed local regression checks. A real Compose release restored an initialized archive to a disposable database and reported private backend failure while the edge stayed live. [Follow-up evidence](reports/PHASE_6B_REPORT.md#deployment-follow-up) |
 | GCE and ACME | Pending VM provisioning, public ingress and incognito smoke, live certificate issuance and renewal rehearsal. |
 
 ## Final submission checklist

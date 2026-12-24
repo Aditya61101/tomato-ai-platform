@@ -86,14 +86,17 @@ case $action in
     check)
         chain=${3:-$lineage/fullchain.pem}
         # Verify browser-style trust, the IP SAN and the live upstream path.
-        [[ $(curl --noproxy '*' --fail --silent --show-error --max-time 10 \
-            --connect-to "$ip:443:127.0.0.1:443" "https://$ip/healthz") == ok ]] ||
+        if ! liveness=$(curl --noproxy '*' --fail --silent --show-error --max-time 10 \
+            --connect-to "$ip:443:127.0.0.1:443" "https://$ip/healthz") ||
+            [[ $liveness != ok ]]; then
             fail "The HTTPS edge health check failed."
+        fi
         expected=$(openssl x509 -in "$chain" -noout -fingerprint -sha256)
         served=$(timeout 10 openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null |
             openssl x509 -noout -fingerprint -sha256)
         [[ $expected == "$served" ]] || fail "Nginx is serving a different certificate."
         openssl x509 -in "$chain" -noout -dates -checkend 86400
+        bash "$deploy/release.sh" verify
         ;;
     *)
         fail "Usage: https.sh {http|issue|tls|check} PUBLIC_IP [EMAIL or CERTIFICATE PATHS]"

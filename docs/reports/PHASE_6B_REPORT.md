@@ -36,6 +36,22 @@ Host Nginx overwrites forwarding headers and the container edge trusts the exact
 
 Operator checks remain for the actual GCE firewall, source IPs from independent public networks, production certificate issuance and renewal, a browser visit over the public IP, and approved provider verification. Confirm restore and rollback on a disposable VM before relying on either in production. Single-VM downtime remains possible, and a database restore requires accounting review of usage after the restore point. Phase 6B.1 used zero paid provider requests.
 
+## Deployment follow-up
+
+| Check | Follow-up evidence |
+| --- | --- |
+| Locked backend suite | 286 non-live tests passed in 154.80 seconds using fresh dedicated PostgreSQL 17.10, pgvector 0.8.2 and Redis 7.4.12 containers. Five paid tests were deselected. The suite includes 14 production settings cases. |
+| Deployment and HTTPS script regressions | 12 cases passed in 39.47 seconds in a network-disabled Linux container running the actual scripts with stubbed Docker and TLS commands. They verify the original exit status and release marker through pre-migration failure, compatible recovery, incompatible schema or schema drift, candidate readiness failure and failures on first deployment. They also cover the archive order, all three gateway update actions and private readiness during HTTPS verification. |
+| Real Compose release | The latest release images built and all eight services became healthy. Compose accepted a zero aggregate budget with valid provisioning safeguards and rejected a zero global provisioning rate. Alembic confirmed `0010_evaluator_scope` and no detectable schema drift. A fully read post-bootstrap archive restored into a separate disposable database with the refund team and active key record. |
+| Real readiness and Nginx | All three private readiness probes passed. With the control-plane container stopped, the edge stayed live, the private control probe failed, and the public origin returned 404 for `/readyz`. The edge and both rendered host configurations passed `nginx -t` using an existing public TLS test fixture. |
+| Frontend and static checks | The production frontend build and all six Playwright cases passed. Ruff lint and format, uv lock consistency, Git whitespace, four Bash syntax checks, and ShellCheck passed. |
+
+The previous successful tag survives a failed deployment. After shutdown begins, recovery starts retained app images only when a read-only Alembic head check and their production settings pass. Once migration starts, recovery also checks for detectable drift against the previous models. Recovery uses the current protected environment and leaves PostgreSQL and Redis in place. The first deployment verifies an initialized archive before publishing the application. The runbook pairs it with a protected backup of the production environment.
+
+Local checks combined script failure injection with a real Docker release, PostgreSQL archive read and restore, and service outages. Automatic recovery still depends on the host, Docker and PostgreSQL being reachable and on retaining the previous images. A schema mismatch or host loss requires operator recovery. Public GCE connectivity, certificate issuance and renewal, and paid provider checks remain operator verification. The follow-up used zero paid provider requests.
+
+Files changed in the follow-up include `deploy/release.sh`, `deploy/https.sh`, `deploy/check_gateway_settings.py`, `deploy/.env.production.example`, `tests/deployment_checks.py`, `tests/test_production_gateway_settings.py`, this report, and the runbook and acceptance criteria.
+
 ## Windows PowerShell verification
 
 Run in a dedicated PowerShell session from the repository root with Docker Desktop using Linux containers. Use unused ports and fresh containers. The database fixture owns its migration round trip and cleanup and requires an empty database ending in `_test`. The release smoke also needs the release bridge subnet to be free.
@@ -83,12 +99,21 @@ $env:EVALUATION_TOKEN = 'e' * 64
 $env:REFUND_ASHA_TOKEN = 'y' * 64
 $env:REFUND_KABIR_TOKEN = 'z' * 64
 $env:PROVIDER_ROUTES = '[]'
+$env:ENABLE_EVAL_HOOKS = 'true'
+$env:EVAL_PROVISIONING_ENABLED = 'true'
+$env:EVAL_PROVISIONING_IP_RPM = '12'
+$env:EVAL_PROVISIONING_GLOBAL_RPM = '60'
+$env:EVAL_PROVISIONING_MAX_TEAMS = '250'
+$env:EVAL_AGGREGATE_BUDGET_INR = '0'
 $env:TOMATO_EDGE_PORT = '18088'
 $env:TOMATO_BACKEND_IMAGE = 'tomato-platform:phase6b1-verify'
 $env:TOMATO_EDGE_IMAGE = 'tomato-edge:phase6b1-verify'
 $release = @('--env-file', $empty.FullName, '-p', "tomato-6b1-verify-$suffix", '-f', 'compose.yaml', '-f', 'deploy/compose.release.yaml')
 docker compose @release config --quiet
 docker compose @release build gateway edge
+docker run --rm --network none --user 0 --mount "type=bind,source=$($PWD.Path),target=/repo,readonly" --entrypoint python $env:TOMATO_BACKEND_IMAGE /repo/tests/deployment_checks.py -v
+Get-Content -Raw deploy/check_gateway_settings.py |
+    docker compose @release run --rm --no-deps --pull never -T gateway python -
 docker compose @release up -d --wait db redis
 docker compose @release run --rm --no-deps -T migrate
 docker compose @release up -d --wait control
@@ -98,6 +123,11 @@ docker compose @release up -d --no-build --wait --wait-timeout 240
 docker compose @release exec -T edge nginx -t
 docker compose @release run --rm --no-deps -T migrate alembic check
 curl.exe --fail http://127.0.0.1:18088/healthz
+docker compose @release stop control
+curl.exe --fail http://127.0.0.1:18088/healthz
+# Expected failure while the edge remains live.
+docker compose @release exec -T control python -c "from http.client import HTTPConnection; c = HTTPConnection('127.0.0.1', 8000, timeout=6); c.request('GET', '/readyz'); raise SystemExit(c.getresponse().status != 200)"
+docker compose @release up -d --no-build --wait control
 docker compose @release down
 # These names refer only to the disposable project just created.
 docker volume rm "tomato-6b1-verify-${suffix}_postgres-data" "tomato-6b1-verify-${suffix}_redis-data"
