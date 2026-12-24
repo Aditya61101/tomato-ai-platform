@@ -148,7 +148,7 @@ def install_common_routes(app: FastAPI) -> None:
         resources: Resources = request.app.state.resources
         try:
             async with asyncio.timeout(5), resources.sessions() as session:
-                await session.execute(select(Team.id).limit(0))
+                await session.execute(select(Team.is_evaluator).limit(0))
                 await session.execute(select(ApiKey.id).limit(0))
                 await session.execute(select(UsageReservation.id).limit(0))
                 await session.execute(select(TeamUsageWindow.team_id).limit(0))

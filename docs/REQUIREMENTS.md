@@ -15,4 +15,4 @@ Tomato centralizes LLM access for 40 product teams. The gateway serves OpenAI Ch
 
 The admin UI manages teams, keys, budgets and policies. Additional work includes shadow traffic and comparison reports, a read-only MCP analytics server, A/B routing with online metrics and optional Hindi PII detection. Phase 6C targets 50 concurrent streams with gateway p95 overhead below 50 ms excluding upstream time, measured with a reproducible harness.
 
-The [evaluator contracts](API_CONTRACTS.md#mandatory-evaluator-contracts) are mandatory. Keep evaluator hooks local or isolated until deployed ingress and abuse safeguards are verified. See the [final submission checklist](ACCEPTANCE_CRITERIA.md#final-submission-checklist) for the portal requirements.
+The [evaluator contracts](API_CONTRACTS.md#mandatory-evaluator-contracts) are mandatory. Phase 6B.1 adds independently configurable provisioning limits and an aggregate durable evaluator INR cap. Complete the public ingress checks before enabling the competition endpoints. [Deployment runbook](DEPLOYMENT.md) · [Final submission checklist](ACCEPTANCE_CRITERIA.md#final-submission-checklist)

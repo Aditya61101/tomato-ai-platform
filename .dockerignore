@@ -3,6 +3,11 @@
 .env.*
 **/.env
 **/.env.*
+**/*.env
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
 .venv
 .uv-cache
 **/__pycache__

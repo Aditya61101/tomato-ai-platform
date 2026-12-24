@@ -5,7 +5,7 @@ from pydantic import AliasChoices, Field, HttpUrl, SecretStr, StringConstraints,
 
 from tomato.config import ServiceSettings
 from tomato.contracts.chat import ModelName
-from tomato.contracts.teams import Input
+from tomato.contracts.teams import BudgetINR, Input
 
 ProviderName = Literal["azure_openai", "openai", "gemini"]
 Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=8)]
@@ -47,6 +47,11 @@ class RouteConfig(Input):
 
 class GatewaySettings(ServiceSettings):
     enable_eval_hooks: bool = False
+    eval_provisioning_enabled: bool = True
+    eval_provisioning_ip_rpm: int = Field(default=0, ge=0, le=10_000)
+    eval_provisioning_global_rpm: int = Field(default=0, ge=0, le=10_000)
+    eval_provisioning_max_teams: int = Field(default=0, ge=0, le=100_000)
+    eval_aggregate_budget_inr: BudgetINR | None = None
     provider_routes: list[RouteConfig] = Field(default_factory=list)
     usd_to_inr: Decimal = Field(default=Decimal("85.00"), gt=0, max_digits=12, decimal_places=6)
     provider_connect_timeout_seconds: float = Field(default=5, gt=0, le=60)

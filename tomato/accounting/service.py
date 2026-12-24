@@ -20,6 +20,12 @@ from tomato.gateway.routing.candidates import Candidate
 from tomato.runtime import ApiError
 
 ZERO = Decimal(0)
+EVALUATOR_SCOPE_LOCK_ID = 501024
+
+
+async def lock_evaluator_scope(session: AsyncSession) -> None:
+    # All evaluator window writers serialize on this PostgreSQL transaction lock.
+    await session.execute(select(func.pg_advisory_xact_lock(EVALUATOR_SCOPE_LOCK_ID)))
 
 
 class BudgetExceeded(ApiError):
@@ -64,9 +70,15 @@ class OperationQuote:
 
 
 class Accounting:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], timeout: float):
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        timeout: float,
+        evaluator_budget_inr: Decimal | None = None,
+    ):
         self.sessions = sessions
         self.timeout = timeout
+        self.evaluator_budget_inr = evaluator_budget_inr
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[AsyncSession]:
@@ -173,6 +185,9 @@ class Accounting:
                         raise BudgetExceeded(
                             "inr_budget_exceeded", "The team's monthly INR budget is exhausted."
                         )
+                if team.is_evaluator:
+                    await lock_evaluator_scope(session)
+                    await self.check_evaluator_budget(session, charge)
                 window.reserved_tokens += tokens
                 window.reserved_inr += charge or ZERO
                 window.unpriced_attempts += int(charge is None)
@@ -199,6 +214,37 @@ class Accounting:
                 )
             )
 
+    async def check_evaluator_budget(self, session: AsyncSession, charge: Decimal | None) -> None:
+        limit = self.evaluator_budget_inr
+        if limit is None:
+            return
+        # Sum all windows over the competition lifetime, including old unresolved holds.
+        inr, unpriced = (
+            await session.execute(
+                select(
+                    func.coalesce(
+                        func.sum(
+                            TeamUsageWindow.confirmed_inr
+                            + TeamUsageWindow.reserved_inr
+                            + TeamUsageWindow.unconfirmed_inr
+                        ),
+                        ZERO,
+                    ),
+                    func.coalesce(func.sum(TeamUsageWindow.unpriced_attempts), 0),
+                )
+                .join(Team, Team.id == TeamUsageWindow.team_id)
+                .where(Team.is_evaluator)
+            )
+        ).one()
+        if limit == 0:
+            raise BudgetExceeded("evaluator_budget_exceeded", "The evaluator INR cap is exhausted.")
+        if charge is None or unpriced:
+            raise BudgetExceeded(
+                "budget_pricing_unavailable", "Verified prices are required for evaluator spend."
+            )
+        if inr + charge > limit:
+            raise BudgetExceeded("evaluator_budget_exceeded", "The evaluator INR cap is exhausted.")
+
     async def dispatch(self, reservation_id: UUID) -> None:
         async with self.transaction() as session:
             row = await self.lock_reservation(session, reservation_id)
@@ -216,7 +262,9 @@ class Accounting:
         )
         if team_id is None:
             return None
-        await session.get(Team, team_id, with_for_update=True)
+        team = await session.get(Team, team_id, with_for_update=True)
+        if team.is_evaluator:
+            await lock_evaluator_scope(session)
         return await session.get(UsageReservation, reservation_id, with_for_update=True)
 
     async def settle(

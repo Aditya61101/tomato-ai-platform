@@ -42,7 +42,7 @@ async def test_migrations(database):
         async with engine.connect() as connection:
             assert (
                 await connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0009_refund_memory"
+                == "0010_evaluator_scope"
             )
             assert await connection.scalar(
                 text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
@@ -117,6 +117,7 @@ async def test_evaluator_concurrent_provisioning_and_key_auth(services, caplog):
                 )
                 assert len(team_keys) == 1
                 team = await session.get(Team, key.team_id)
+                assert team.is_evaluator
                 if plaintext == keys[-1]:
                     assert str(team.budget_inr) == "21.000001"
                     assert key.rpm == 12

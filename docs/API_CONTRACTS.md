@@ -22,7 +22,7 @@ Use `X-Tomato-Cache: bypass` to skip exact and semantic lookup and storage. Elig
 
 ## Mandatory evaluator contracts
 
-These routes register only if `ENABLE_EVAL_HOOKS=true`. Keep them limited to trusted local or isolated evaluator networks until abuse safeguards are implemented.
+These routes register only if `ENABLE_EVAL_HOOKS=true`. The production environment uses independent provisioning limits and a shared INR cap. See the [deployment runbook](DEPLOYMENT.md#evaluator-and-refund-budgets).
 
 | Method and path | Request | Success |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ These routes register only if `ENABLE_EVAL_HOOKS=true`. Keep them limited to tru
 | `GET /api/eval/providers` | None | HTTP 200 and exactly `{"providers":["<provider-name>", ...]}`. Lists distinct enabled generation provider IDs in sorted order. IDs are `azure_openai`, `openai`, and `gemini`. |
 
 With evaluator hooks enabled, `X-Tomato-Chaos: fail-provider=<name>` excludes every alias for that provider from the current request before any attempt. A malformed, duplicate or unknown provider header returns HTTP 400. With hooks disabled, the gateway ignores the header. Simulated failures leave the breaker and latency samples untouched. Successful evaluator-mode chat responses include `X-Tomato-Provider` and `X-Tomato-Model-Alias` for verification.
+
+The team endpoint accepts up to 192 KiB. Configured rolling IP and global provisioning limits return HTTP 429 with `Retry-After` and `evaluator_provisioning_rate_exceeded`. The durable team ceiling returns 429 with `evaluator_provisioning_capacity_exceeded`. The provisioning switch returns 503 with `evaluator_provisioning_disabled`. Already issued keys and the provider list remain available while provisioning is paused. Paid requests from evaluator teams can receive 429 with `evaluator_budget_exceeded` or `budget_pricing_unavailable`. Per-team budgets and per-key RPM still apply.
 
 ## Control plane
 

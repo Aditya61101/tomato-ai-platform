@@ -1,0 +1,17 @@
+server {
+    listen 80 default_server;
+    server_name @PUBLIC_IP@;
+    access_log off;
+    error_log /var/log/nginx/error.log crit;
+    server_tokens off;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/tomato-acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}

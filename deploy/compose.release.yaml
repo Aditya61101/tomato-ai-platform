@@ -1,29 +1,59 @@
+x-release: &release
+  restart: unless-stopped
+  cap_drop: [NET_RAW]
+  logging: &logging
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
   db:
+    <<: *release
     ports: !reset []
 
   redis:
+    <<: *release
     ports: !reset []
+
+  migrate:
+    cap_drop: [NET_RAW]
+    logging: *logging
 
   gateway:
+    <<: *release
+    stop_grace_period: 100s
     ports: !reset []
+    environment:
+      FORWARDED_ALLOW_IPS: "172.30.88.2"
 
   control:
+    <<: *release
     ports: !reset []
 
+  trace-worker:
+    <<: *release
+
   refund-agent:
+    <<: *release
     profiles: !reset []
     ports: !reset []
 
   eval-worker:
+    <<: *release
     profiles: !reset []
 
   edge:
+    <<: *release
+    image: ${TOMATO_EDGE_IMAGE:-tomato-edge:release}
     build:
       context: .
       dockerfile: deploy/Frontend.Dockerfile
     ports:
       - "127.0.0.1:${TOMATO_EDGE_PORT:-8088}:8080"
+    networks:
+      default:
+        ipv4_address: 172.30.88.2
     depends_on:
       gateway:
         condition: service_healthy
@@ -40,3 +70,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.88.0/24
+          # Keep dynamic allocations separate from the edge's trusted static address.
+          ip_range: 172.30.88.128/25
+          gateway: 172.30.88.1

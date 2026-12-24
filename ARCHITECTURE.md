@@ -30,7 +30,9 @@ flowchart LR
     Control -->|team, key, policy, usage and trace APIs| PG
 ```
 
-The control plane accepts a separate admin credential. Chat keys are tenant-scoped and their digests are stored in PostgreSQL. Each gateway replica reads the team's current policy with authentication and maintains its own asynchronous database pool and outbound clients. Neither the control plane nor the gateway runs application-owned tools.
+The control plane accepts a separate admin credential. Chat keys are tenant-scoped and their digests are stored in PostgreSQL. Each gateway replica reads the team's current policy with authentication and maintains its own asynchronous database pool and outbound clients. Application-owned tools execute in the refund service.
+
+The production target puts host Nginx on 80/443 in front of the loopback-only Docker edge at `127.0.0.1:8088`. PostgreSQL, Redis, backend services and workers stay on the private Docker bridge. The host replaces public forwarding headers. The edge trusts the bridge gateway's exact IP and the gateway trusts the edge's exact IP. The admin API maintains its bearer boundary. [Network diagram and deployment runbook](docs/DEPLOYMENT.md)
 
 The admin console calls the control plane for teams, keys, policy management, prompts, datasets, evaluations and observability. The separate refund app exchanges a persona choice for a short-lived customer bearer and uses it for that session's orders. The refund service executes mock tools and calls the gateway for all generation. Model output can propose a quote. A separate customer request confirms or declines it.
 
@@ -102,7 +104,7 @@ Native text and tool SSE can start before provider settlement. On a committed fa
 
 | Table | Identity and relationships |
 | --- | --- |
-| `teams` | Team UUID, routing policy, active status, token and INR budgets, blocked topics. |
+| `teams` | Team UUID, routing policy, active status, token and INR budgets, blocked topics, server-assigned evaluator origin. |
 | `api_keys` | Key UUID and FK to `teams`. Unique digest, display prefix, RPM, active and expiry state. |
 | `team_usage_windows` | Team FK and UTC month, with reserved, confirmed, unconfirmed and unpriced usage counters. |
 | `usage_reservations` | Reservation UUID with request/attempt identity, team and key, original month, pricing snapshot, dispatch lease and operation kind. |
@@ -113,6 +115,7 @@ Native text and tool SSE can start before provider settlement. On a committed fa
 | `prompts`, `prompt_versions`, `prompt_promotions` | Team-scoped identifier, immutable numbered messages and variables, same-prompt production pointer, and promotion history. |
 | `evaluation_datasets`, `dataset_snapshots`, `dataset_cases` | Team-scoped dataset identity, immutable numbered snapshots and ordered labelled cases. |
 | `evaluation_runs`, `evaluation_cells` | Immutable evaluation inputs, per-cell execution leases, gateway request IDs and score evidence. |
+| `refund_orders` | Synthetic orders scoped by owner, offer and resolution state, and bounded conversation summaries with turn leases. |
 
 Evaluation runs freeze a prompt/dataset selection, gateway route identity and parameters. Cells uniquely combine a run, prompt version, model alias and case. A gateway-accepted dispatch cannot be reclaimed as queued even if its worker disappears. The refund service owns mock orders and refund state. [Durable evaluation ADR](docs/adr/0007-durable-evaluations.md)
 
@@ -128,8 +131,9 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 | Pattern guardrails | Bounded PII checks and normalized phrase matching cost little and keep matched sensitive input away from providers. Coverage is limited by supported formats, encodings and exact policy phrases. |
 | Immutable prompt registry | A short parent-row lock serializes version allocation and promotion. Every registered invocation reads the version once, so changes take effect without a rollout. Exact and semantic cache comparisons include the prompt and version UUIDs. Template syntax bounds substitution work. Natural-language prompt injection remains a separate concern. |
 | Structured response buffering | Validation and one budgeted repair finish before structured SSE starts. This improves downstream correctness at the cost of first-content latency. Text and tool streams use incremental forwarding. The bounded JSON Schema subset and no-network resolver cap validation work. |
-| Local Compose | A reproducible development topology, with one instance of each infrastructure service. Production requires private networking, TLS, a secret store and public ingress safeguards. |
+| Local Compose | A reproducible development topology, with one instance of each infrastructure service. The GCE release keeps the same topology with host-level TLS, loopback ingress, root-only secrets and bounded Docker logs. |
 | Same-origin release proxy | Routes admin and refund APIs before serving the browser entry points. Gateway SSE remains unbuffered. Demo issuance and chat have separate per-client and per-proxy limits. These controls complement the shared refund team's durable spend ceiling. PostgreSQL and Redis retain named volumes and have no published ports in the release topology. |
+| Public evaluator accounting | Atomic Redis provisioning limits handle short bursts. A PostgreSQL transaction guard serializes evaluator reservation admission and settlement against the existing usage windows. Requests retain their team policies and budgets and the lifetime cap incorporates spend from every evaluator team. [Decision record](docs/adr/0008-public-evaluator-accounting.md) |
 
 ## Walkthrough
 

@@ -27,8 +27,8 @@ def key_digest(plaintext: str, pepper: SecretStr) -> str:
     return hmac.digest(pepper.get_secret_value().encode(), plaintext.encode(), "sha256").hex()
 
 
-def create_team(session: AsyncSession, data: TeamCreate) -> Team:
-    team = Team(**data.model_dump())
+def create_team(session: AsyncSession, data: TeamCreate, *, evaluator: bool = False) -> Team:
+    team = Team(**data.model_dump(), is_evaluator=evaluator)
     session.add(team)
     return team
 

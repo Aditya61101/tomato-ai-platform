@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+!deploy/.env.production.example
 .venv/
 .uv-cache/
 __pycache__/

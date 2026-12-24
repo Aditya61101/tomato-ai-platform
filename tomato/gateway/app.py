@@ -3,10 +3,10 @@ import hmac
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from anyio import create_task_group
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from redis.asyncio import Redis
 from starlette.background import BackgroundTask
@@ -20,13 +20,12 @@ from tomato.contracts.teams import (
     EvalProviders,
     EvalTeamCreate,
     EvalTeamCreated,
-    KeyCreate,
-    TeamCreate,
 )
-from tomato.db.keys import Principal, authenticate, create_team, issue_key
+from tomato.db.keys import Principal, authenticate
 from tomato.db.phase4 import DatasetCase, PromptVersion
 from tomato.evaluations import accept_dispatch, key_principal
 from tomato.gateway.cache import CacheRepository
+from tomato.gateway.evaluator import ProvisioningRoute, provision
 from tomato.gateway.flow import RequestFlow
 from tomato.gateway.pii import protect
 from tomato.gateway.providers.base import Provider
@@ -57,7 +56,7 @@ team_bearer = SingleBearer(scheme_name="TeamBearer", auto_error=False)
 
 def admission(resources: Resources, settings: GatewaySettings) -> tuple[RateLimiter, Accounting]:
     return RateLimiter(resources.redis), Accounting(
-        resources.sessions, settings.accounting_timeout_seconds
+        resources.sessions, settings.accounting_timeout_seconds, settings.eval_aggregate_budget_inr
     )
 
 
@@ -383,30 +382,19 @@ def create_app(
             return await execute_chat(chat, request, principal, details, pinned_alias=cell.model)
 
     if settings.enable_eval_hooks:
+        provisioning = APIRouter(route_class=ProvisioningRoute)
 
-        @app.post("/api/eval/team")
+        @provisioning.post("/api/eval/team")
         async def eval_team(
             request: Request, response: Response, body: EvalTeamCreate | None = None
         ) -> EvalTeamCreated:
-            data = body or EvalTeamCreate()
-            async with sessions(request).begin() as session:
-                team = create_team(
-                    session,
-                    TeamCreate(
-                        name=f"Evaluator {uuid4()}",
-                        budget_inr=data.budget_inr,
-                        blocked_topics=data.blocked_topics or [],
-                    ),
-                )
-                await session.flush()
-                _, plaintext = issue_key(
-                    session,
-                    team.id,
-                    KeyCreate(name="Evaluator key", rpm=data.rpm if data.rpm is not None else 60),
-                    settings.api_key_pepper,
-                )
+            resources = request.app.state.resources
+            accounting = Accounting(resources.sessions, settings.accounting_timeout_seconds)
+            plaintext = await provision(request, body or EvalTeamCreate(), settings, accounting)
             response.headers["Cache-Control"] = "no-store"
             return EvalTeamCreated(api_key=plaintext)
+
+        app.include_router(provisioning)
 
         @app.get("/api/eval/providers")
         async def eval_providers() -> EvalProviders:

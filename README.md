@@ -142,7 +142,9 @@ Run `uv run --locked python -m tomato.observability.worker` in another terminal 
 
 ### Run the applications behind one origin
 
-The release override uses Compose `!reset` and was verified with Compose 2.40.3. In the release project's private environment file, configure the database, gateway and control credentials, a distinct `EVALUATION_TOKEN`, and the refund settings. Give the refund team low INR and token budgets and a low key RPM before enabling temporary sessions. For a new deployment, start the base stack and provision the team and key through the loopback control service first. Use the same Compose project name for both configurations so the release topology retains the provisioned database and Redis volumes.
+For a GCE deployment, use the [production runbook](docs/DEPLOYMENT.md). It includes initial provisioning through the private control plane, IP-address HTTPS, evaluator and demo guardrails, backups and rollback. The production environment starts with public hooks and temporary sessions disabled.
+
+For a local release preview with a provisioned refund key, configure the database, gateway and control credentials, a distinct `EVALUATION_TOKEN`, and the refund settings. The release override uses Compose `!reset` and was verified with Compose 2.40.3. When switching an existing local project to the release topology, run `docker compose -p tomato-release down` to remove its old network and keep the named volumes. Use the same project name for the release commands.
 
 ```sh
 docker compose -p tomato-release -f compose.yaml -f deploy/compose.release.yaml build gateway edge
@@ -150,7 +152,7 @@ docker compose -p tomato-release -f compose.yaml -f deploy/compose.release.yaml 
 docker compose -p tomato-release -f compose.yaml -f deploy/compose.release.yaml up -d --wait --no-build
 ```
 
-Open [the customer app](http://127.0.0.1:8088/refund) or [the operator console](http://127.0.0.1:8088/admin). The release override publishes only the loopback edge. It forwards browser API calls and streams gateway SSE on the same origin. Use a TLS ingress for Phase 6B, preserve streaming and `Authorization`, isolate evaluator provisioning, and restrict operator access. [Release findings and deployment checks](docs/reports/PHASE_6A_REPORT.md)
+Open the customer app at `http://127.0.0.1:8088/refund` or the operator console at `http://127.0.0.1:8088/admin`. The release override publishes only the loopback edge. It forwards browser API calls and streams gateway SSE on the same origin. [Phase 6B.1 verification and deployment status](docs/reports/PHASE_6B_REPORT.md)
 
 For frontend development with a running backend, use Node 22.12+ or 24 and run `npm ci` and `npm run dev` under `frontend/`. Use `npm run build`, `npx playwright install chromium` and `npm test` for the browser suite. [Frontend setup](frontend/README.md)
 

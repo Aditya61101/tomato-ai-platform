@@ -11,7 +11,8 @@
 | 5A Refund service | Gateway-only refund agent, customer-scoped mock tools and explicit decisions. | [Backend and operator live verification](reports/PHASE_5A_REPORT.md) |
 | 5B Applications | Admin and observability console, customer refund UI and isolated temporary sessions. | [Browser, backend and operator evidence](reports/PHASE_5B_REPORT.md) |
 | 6A Release integration | Integrate both feature branches, run regressions and prepare the release topology. | [Release report](reports/PHASE_6A_REPORT.md) |
-| 6B Deployment | Public demo, restricted operator and evaluator access, live link. | External runtime and incognito verification. |
+| 6B.1 Deployment preparation | Evaluator abuse protection, private refund bootstrap and a single-VM release and HTTPS runbook. | Local regression and isolated release verification. |
+| 6B Public deployment | GCE, public IP certificate, verified demo and evaluator access, live link. | External runtime, renewal and incognito verification. |
 | 6C Performance | Reproducible 50-stream benchmark with baseline. | Measured p95 gateway overhead excluding upstream time, against the 50 ms target. |
 
 Shadow evaluation, A/B metrics, read-only MCP analytics and Hindi PII detection follow when the underlying controls and evidence are available. Reuse the stable public and evaluator contracts across phases.

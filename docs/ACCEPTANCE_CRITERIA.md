@@ -74,6 +74,15 @@ The evaluation path compares immutable versions across explicit model aliases, i
 
 The integrated Phase 6A branch passed **262 non-live Python tests** with dedicated PostgreSQL/pgvector and Redis. Five live tests were deselected. The production frontend build and six API-mocked Playwright cases passed. The isolated release stack reached readiness at migration `0009_refund_memory`, with no Alembic drift. [Phase 6A report](reports/PHASE_6A_REPORT.md)
 
+## Phase 6B.1 deployment preparation
+
+| Check | Evidence |
+| --- | --- |
+| Public evaluator protection | The locked suite checks provisioning pause, body bounds, atomic per-IP and global rolling admission, durable team capacity and aggregate accounting across different teams. Existing zero-budget, RPM and Bearer behavior remains covered. |
+| Refund readiness | Backend session isolation and confirmation contracts are covered by the locked suite. The console and refund browser suite passed six cases. |
+| Local release checks | Eight services reached readiness in the isolated release. Two client IPs retained separate rate buckets through both proxies, and spoofed headers did not bypass the limit. Mock SSE and its durable ledger entry and trace were verified. [Phase 6B.1 report](reports/PHASE_6B_REPORT.md) |
+| GCE and ACME | Pending VM provisioning, public ingress and incognito smoke, live certificate issuance and renewal rehearsal. |
+
 ## Final submission checklist
 
 | Requirement | Evidence or remaining action |

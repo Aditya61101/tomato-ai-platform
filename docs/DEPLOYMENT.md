@@ -1,0 +1,133 @@
+# Single-VM production deployment
+
+Phase 6B.1 prepares one Google Compute Engine VM with Ubuntu 24.04 LTS, an `e2-standard-2` machine, a 50 GB balanced persistent disk and a reserved static public IPv4 address. The VM runs Docker Engine, Compose v2 and host Nginx. Operators must provision the VM, reserve the address and open TCP 80 and 443. Restrict SSH to operator access such as IAP or an allowlisted source. Use a dedicated VM. Keep `172.30.88.0/24` clear of host, VPC, VPN and other Docker routes. [Docker installation for Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
+
+```mermaid
+flowchart LR
+    Internet[Internet clients] -->|80 ACME or redirect| Host[Host Nginx]
+    Internet -->|443 TLS| Host
+    subgraph VM[Ubuntu VM]
+      Host -->|127.0.0.1:8088| Edge[Container Nginx and frontend]
+      Edge --> Gateway[Gateway]
+      Edge -->|Admin bearer| Control[Control plane]
+      Edge -->|Customer bearer| Refund[Refund service]
+      Refund -->|Dedicated team key| Gateway
+      Eval[Evaluation worker] --> Gateway
+      Control --> PG[(PostgreSQL and pgvector)]
+      Gateway --> PG
+      Refund --> PG
+      Gateway --> Redis[(Redis)]
+      Trace[Trace worker] --> PG
+      Trace --> Redis
+      Eval --> Redis
+      Eval --> PG
+    end
+    Gateway --> Providers[Configured generation and embedding providers]
+```
+
+Only host Nginx accepts public requests. The Docker edge binds loopback. PostgreSQL, Redis, the services and worker interfaces use the private Compose bridge. The console is served on the public origin and its administrative API requires an independent bearer. The host overwrites forwarding headers with its socket peer IP. The edge accepts the client-IP header only from `172.30.88.1`, the bridge gateway for the local proxy connection. Uvicorn trusts forwarded addresses only from the edge at `172.30.88.2`. Dynamic service addresses are assigned from `172.30.88.128/25`. Changing this topology requires changing both trust settings and rerunning the client-IP verification. This design assumes a rootful Linux Docker bridge and a trusted host. [Nginx real IP module](https://nginx.org/en/docs/http/ngx_http_realip_module.html)
+
+## Fresh VM and first release
+
+Put the desired source revision and its lockfiles in a root-owned checkout at `/opt/tomato`. Use a new immutable release tag for each source revision. Run these commands on the VM after assigning the firewall and static IP. The VM must have outbound access to package and image repositories, the ACME service and configured providers.
+
+```bash
+cd /opt/tomato
+PUBLIC_IP='<reserved public IPv4>'
+ACME_EMAIL='<operator email>'
+TAG='phase6b.1-<revision>'
+sudo bash deploy/bootstrap-ubuntu.sh
+sudo bash deploy/https.sh http "$PUBLIC_IP"
+sudo bash deploy/release.sh init-env
+sudoedit /etc/tomato/production.env
+sudo bash deploy/release.sh deploy "$TAG" 25 100000 12
+sudo bash deploy/release.sh status
+curl --fail http://127.0.0.1:8088/healthz
+```
+
+Use the Docker APT repository and Compose plugin installed by the bootstrap. Keep `/etc/tomato` root-owned with mode 0700 and `production.env` root-owned with mode 0600. Keep a protected backup of the environment. The bootstrap generates six independent application and storage secrets. Preserve the database password across release operations and preserve the key pepper across releases and restores. Changing the pepper invalidates issued team keys. Treat Docker access as root access. Keep the environment outside the checkout and use a password manager to store administrator and customer credentials. Use `docker compose config --quiet` when checking configuration.
+
+Configure `PROVIDER_ROUTES` and the credentials for each enabled route. Use the existing route examples and actual per-million prices. Azure OpenAI generation can use `AZURE_OPENAI_CHAT_API_KEY` with `AZURE_OPENAI_ENDPOINT` or `AZURE_OPENAI_CHAT_BASE_URL`. Gemini uses `GEMINI_CHAT_API_KEY`. Optional semantic caching uses the configured Azure text-embedding-3-large deployment at 1536 dimensions and its verified input price. The existing embedding timeout and similarity settings continue to apply. [Provider examples and environment settings](../README.md)
+
+The release script uses the fixed project name `tomato-production`. It builds shared Python and separate edge images, starts the state stores, takes a PostgreSQL archive and upgrades Alembic. It starts the control plane privately. The first deployment creates a dedicated refund team with ₹25 and 100,000 monthly tokens, issues a key with 12 RPM, and writes it directly to the root-only environment file. The team and key UUIDs are generated through the authenticated control API. An interrupted first bootstrap can rerun against the same team and replace a bootstrap key whose one-time response was lost. A successful rerun reuses the saved key. The three numeric arguments set the initial INR budget, token budget and key RPM. Change existing limits through the authenticated console and revoke and rotate keys there as needed.
+
+## HTTPS issuance and renewal
+
+The HTTP bootstrap serves only ACME files under `/var/www/tomato-acme/.well-known/acme-challenge/`. Verify port 80 from a separate network with a temporary challenge file and remove the file after the check.
+
+```bash
+printf 'tomato-acme-ok\n' | sudo tee /var/www/tomato-acme/.well-known/acme-challenge/readiness >/dev/null
+# Run this from a separate network.
+curl --fail "http://$PUBLIC_IP/.well-known/acme-challenge/readiness"
+sudo rm /var/www/tomato-acme/.well-known/acme-challenge/readiness
+sudo /snap/bin/certbot --version
+sudo bash deploy/https.sh issue "$PUBLIC_IP" "$ACME_EMAIL"
+sudo bash deploy/https.sh check "$PUBLIC_IP"
+```
+
+Use Certbot **5.4.0 or newer** for IP-address issuance with the webroot plugin. The bootstrap installs the recommended classic snap, whose refresh is independent of Ubuntu's default Certbot package. The script requests the `shortlived` profile with `--ip-address` and installs the resulting IP SAN certificate in Nginx. Let's Encrypt issues these certificates for 160 hours. The script validates the certificate and configuration, restores the previous configuration on failed reload, and keeps port 80 open for ACME renewals after enabling the redirect. Custom deployments can use `https.sh tls PUBLIC_IP FULLCHAIN PRIVATE_KEY` and pass the same fullchain to `https.sh check PUBLIC_IP FULLCHAIN`. [Let's Encrypt IP certificates in Certbot](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/) · [Certificate lifetime](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/) · [Certbot snap installation](https://certbot.eff.org/instructions?os=snap&ws=webproduct)
+
+```bash
+sudo systemctl list-timers snap.certbot.renew.timer
+sudo /snap/bin/certbot renew --cert-name tomato-ip --dry-run --run-deploy-hooks
+sudo bash deploy/https.sh check "$PUBLIC_IP"
+# Check externally as well.
+curl --fail "https://$PUBLIC_IP/healthz"
+```
+
+The snap timer renews the existing lineage. The deploy hook runs `nginx -t` before reloading. The health command checks trust, IP SAN, edge reachability, the served certificate fingerprint and at least 24 hours of remaining lifetime. Monitor that check and the timer daily or more frequently. A dry run uses staging and exercises the installed hook with the current certificate. [Certbot renewal and hooks](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates)
+
+If issuance fails, leave the HTTP bootstrap active and check the static address, port 80, the challenge path, Certbot version and ACME logs in `/var/log/letsencrypt/`. On renewal failure, keep the existing HTTPS listener while diagnosing and run the dry run again after correcting the issue. If renewal succeeded but the running certificate is stale, check the configured paths, run `sudo nginx -t` and reload Nginx. If the certificate expired, verify HTTP validation first and recover the same lineage with the issuance command. Use a distinct certificate name for any manual staging issuance. Avoid repeated forced renewals.
+
+## Evaluator and refund budgets
+
+Once TLS and the private bootstrap are verified, edit `/etc/tomato/production.env` and apply it with `sudo bash deploy/release.sh deploy "$TAG"`. A settings-only deployment can reuse the existing immutable build tag. For a gateway-only change such as the provisioning pause or aggregate cap, run `sudo bash deploy/release.sh refresh-gateway`. This recreates the single gateway when the configuration changes and waits for readiness.
+
+| Setting | Competition starting point | Effect |
+| --- | --- | --- |
+| `ENABLE_EVAL_HOOKS` | `true` for the evaluator window | Registers team provisioning and provider discovery and enables request-local chaos. |
+| `EVAL_PROVISIONING_ENABLED` | `true` during provisioning | Set false to pause new key issuance. Already-issued keys remain usable. |
+| `EVAL_PROVISIONING_IP_RPM` | `12` | Successful provisioning admissions per client over a rolling minute. Zero disables this limit. Allow headroom when runners share a NAT. |
+| `EVAL_PROVISIONING_GLOBAL_RPM` | `60` | Rolling-minute admissions across all clients. Zero disables this limit. |
+| `EVAL_PROVISIONING_MAX_TEAMS` | `250` | Lifetime provisioned team count in PostgreSQL. Zero disables the team-count ceiling. |
+| `EVAL_AGGREGATE_BUDGET_INR` | `100`, then tune to the competition budget | Lifetime INR exposure across evaluator teams, including reservations, confirmed charges and unresolved holds. Blank disables this cap and zero blocks further paid admissions. |
+| `REFUND_DEMO_ENABLED` | `true` during the public demo | Enables temporary isolated customer sessions. The dedicated team's monthly budgets and key RPM bound gateway usage. |
+
+An explicit evaluator `budget_inr` or `rpm` keeps its existing value and semantics. The aggregate cap applies separately, including to already-provisioned evaluator teams. Limit exhaustion returns 429. Provisioning rate rejections include `Retry-After`. Temporarily stop new evaluator spend with a zero aggregate cap and recreate the gateway, or deactivate issued keys through the control plane. Requests already sent to providers can still settle. Provider usage may exceed an estimate, so keep a separate provider-side allowance where available. An unpriced prior evaluator attempt blocks capped reservations until authoritative reconciliation. If restoring legacy data from a manual import, audit historical evaluator team classification before opening public ingress. [Accounting and trust decisions](adr/0008-public-evaluator-accounting.md)
+
+## Releases, backups and rollback
+
+Stage the new root-owned source and publish an unused tag. Run `sudo bash deploy/release.sh deploy "$TAG"`. The script builds available images first, stops application writers, archives PostgreSQL, applies migrations and waits for the full stack's health checks. Expect a short maintenance window. An interrupted deployment keeps its state volumes and previous successful tag. Diagnose the failing service before retrying. Use `sudo bash deploy/release.sh backup` to take an online database archive. Archive files live under `/var/backups/tomato/`. Periodically copy them and the matching protected environment off the VM to an access-controlled encrypted destination. Manage retention for backups and release images within the disk budget.
+
+Use `sudo bash deploy/release.sh rollback "$PREVIOUS_TAG"` from the hardened checkout to start retained images. The script first checks that the requested backend recognizes the current Alembic head. Leave the current release running if the schema is incompatible. Use a forward fix or restore a matching archive after explicitly approving loss of later writes. Do not downgrade the production database automatically. Retain the last working backend and edge images. Docker log rotation bounds individual container logs.
+
+Rehearse database restores in a disposable project first. On the deployment VM use the stable project and environment. Stop application services, leave the database running, and restore into a new database. Review the archive path, database names and maintenance window before running this sequence.
+
+```bash
+sudo -i
+cd /opt/tomato
+dc=(docker compose -p tomato-production --env-file /etc/tomato/production.env \
+    -f compose.yaml -f deploy/compose.release.yaml)
+archive='/var/backups/tomato/<selected-archive>.dump'
+"${dc[@]}" stop -t 110 edge refund-agent eval-worker trace-worker gateway control
+"${dc[@]}" exec -T db createdb -U tomato tomato_restore
+"${dc[@]}" exec -T db pg_restore --exit-on-error -U tomato -d tomato_restore < "$archive"
+"${dc[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U tomato -d tomato_restore \
+    -c 'TABLE alembic_version' -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+# After validation and with no application connections, retain the previous database.
+"${dc[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U tomato -d postgres \
+    -c 'ALTER DATABASE tomato RENAME TO tomato_before_restore' \
+    -c 'ALTER DATABASE tomato_restore RENAME TO tomato'
+```
+
+Use unused restore and retained database names. If the second rename fails, rename the original back before restarting services. Review the lost accounting window against provider evidence before reopening evaluator or refund access. Use the release matching the archive's schema, then check the app privately. A new Redis store loses recent RPM, circuit state and undelivered traces. If PostgreSQL is rolled back on the same disk, also recover Redis from the matching quiesced disk snapshot or start with a fresh Redis store under operator control to prevent replay of post-backup stream entries. Preserve old volumes for investigation. An operator can stop the full stack and snapshot the persistent disk to capture the PostgreSQL and Redis volumes together, then recover that snapshot on a replacement VM with the same project name. Named volumes persist through normal container recreation.
+
+## Deployment checks and troubleshooting
+
+- Confirm external HTTP redirects to the fixed HTTPS origin and ACME is reachable on port 80. Check the public certificate, its expiry and scheduled renewal from the VM and a second network.
+- Confirm only public 80/443 and the approved SSH path are reachable. Check that Compose publishes only `127.0.0.1:8088`. Confirm the host and edge Nginx configurations validate.
+- Open `/refund` and `/admin` in an external private browser window. Check separate sessions retain independent order state and an Asha session cannot act on Kabir's order. Check the admin API returns 401 without a bearer.
+- Verify the exact evaluator endpoints, a Bearer completion, unknown-model routing, request-local chaos and incremental SSE ending in `[DONE]`. Use approved provider accounts and a known test budget for the deployed positive-path checks.
+- On a quiet instance temporarily set the provisioning IP limit to one. Confirm the second request from one source IP returns 429 even if it supplies forged `Forwarded`, `X-Forwarded-For` and `X-Tomato-Client-IP` headers. A second source on an independent network should still get one admission. Restore the competition setting afterward.
+- For 502 or 504 responses, check `release.sh status`, the loopback edge and internal health probes. Check port 8088 and the expected Docker network if all clients unexpectedly share one rate bucket. For cap rejections inspect evaluator pricing and the team's durable usage through the admin console. Keep secret values and request content out of diagnostic logs.
+- Monitor disk capacity, database backups, certificate health and provider quotas. The VM, disk, ingress, Redis and PostgreSQL have one active instance each. Host maintenance, disk failure or a full disk can take every service offline. Disk recovery and external certificate access are part of the operator rehearsal.

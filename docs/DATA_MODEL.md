@@ -53,6 +53,18 @@ Downgrade to `0004_guardrails_cache` drops the six Phase 4 tables and their cont
 | Table | Purpose and integrity constraints |
 | --- | --- |
 | `evaluation_runs` | Team, key, prompt and immutable snapshot references, frozen model fingerprints and parameters, scoring strategy, lifecycle timestamps and durable publication time. The team/idempotency key is unique. |
-| `evaluation_cells` | Unique run/version/alias/case combination, immutable version and case references, lease, execution identity, stable gateway request ID and bounded score/failure metadata. Composite foreign keys keep the case within the run's snapshot. |
+| `evaluation_cells` | Unique run/version/alias/case combination, immutable version and case references, lease, execution identity, stable gateway request ID and bounded score/failure metadata. Composite foreign keys keep the case within the run's snapshot. Revision `0007_score_reason` adds a nullable, bounded diagnostic code. Historical cells can have no diagnostic. |
 
-The usage ledger retains financial evidence and the trace pipeline retains attempt metadata. Both use the existing request ID. Reconciliation appears in subsequent reads. Downgrade to `0005_prompts_datasets` drops runs and cells while preserving the registry, snapshots, usage and traces.
+Revision `0006_evaluation_runs` introduces durable runs and cells. The usage ledger retains financial evidence and the trace pipeline retains attempt metadata. Both correlate on the existing request ID. Reconciliation appears in subsequent reads. Downgrade to `0005_prompts_datasets` drops runs and cells while preserving the registry, snapshots, usage and traces.
+
+## Phase 5 refund persistence
+
+Revision `0008_refund_orders` adds `refund_orders`. Each synthetic order has an owner, item, delivery and report times, evidence flag, amount in paise, state, and optional offer or resolution reference, expiry and timestamps. Demo sessions use a derived owner identifier and isolated copies of a persona's orders. Session expiry is tied to their report time. Session issuance prunes old copies and bounds total temporary orders.
+
+Revision `0009_refund_memory` adds explicit declines and a unique nullable conversation UUID, expiry, bounded JSONB summaries and a short-lived turn lease. Row locks serialize state transitions. A final confirmation or decline fences out a late model turn. Conversation history contains bounded intent, action and outcome summaries.
+
+## Phase 6B.1 evaluator persistence
+
+Revision `0010_evaluator_scope` adds a server-owned `teams.is_evaluator` flag and a partial index for marked teams. The backfill recognizes the evaluator key name with either the hook's original UUID-form team name or matching team and key creation timestamps from the original transaction. Public provisioning sets the flag atomically with key issuance. Team inactivity preserves its contribution to the aggregate.
+
+The aggregate cap sums confirmed INR, reserved INR, unconfirmed INR and unpriced-attempt counters across evaluator teams and all their usage windows. Evaluator admission takes a PostgreSQL advisory transaction lock after the team row lock. Settlement, expiry recovery and reconciliation take the same locks. The aggregate therefore uses the same durable counters as team accounting, including reservations for embeddings, retries and structured repairs. [Evaluator accounting ADR](adr/0008-public-evaluator-accounting.md)

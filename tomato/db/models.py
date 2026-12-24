@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Numeric,
     String,
     Uuid,
@@ -33,11 +34,13 @@ class Team(Base):
         CheckConstraint("budget_inr >= 0 AND budget_inr < 'Infinity'", name="ck_teams_budget_inr"),
         CheckConstraint("budget_tokens >= 0", name="ck_teams_budget_tokens"),
         CheckConstraint("cardinality(blocked_topics) <= 100", name="ck_teams_blocked_topics"),
+        Index("ix_teams_evaluator", "id", postgresql_where=text("is_evaluator")),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(120))
     active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    is_evaluator: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     default_routing_policy: Mapped[str] = mapped_column(String(20), server_default="cheapest")
     budget_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 6))
     budget_tokens: Mapped[int | None] = mapped_column(BigInteger)
