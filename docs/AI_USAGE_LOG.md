@@ -22,4 +22,6 @@
 
 | Conversational agent refactor | ChatGPT | Replaced refund and Copilot phrase/regex intent dispatch with LangChain direct-return tools over the existing gateway, strict tool validation, local fact rendering and preserved state/scope boundaries. | Operator requested one model decision, no regex intent classification and continued gateway integration. Offline tests with real stores; live paraphrase accuracy remains an operator check. | [Refactor report](reports/CONVERSATIONAL_AGENTS_REPORT.md) |
 
+| GCP benchmark and submission audit | ChatGPT; independent Claude investigation in progress | Corrected benchmark-only clock identity and added independent staggered scheduling, regression tests, GCP measurements and a submission audit. | Operator executed both GCP workloads, supplied the consolidated report and explicitly kept public evaluator provisioning paused. No new paid calls; final full-ref secret scan and locked CI pending. | [Audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md) |
+
 For each future phase, add the phase or known date, AI tool or model when known, its contribution, human decisions or verification and a link to evidence. Record live verification and independent review when they occur. Keep credentials, raw conversations and customer data out of this log.

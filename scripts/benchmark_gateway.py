@@ -17,6 +17,7 @@ from uuid import uuid4
 import asyncpg
 import httpx
 
+from benchmarks.clock import require_shared_clock
 from benchmarks.protocol import SYNTHETIC_EMAIL, UPSTREAM_KEY, USAGE, fragments
 
 GATEWAY = "http://gateway:8000"
@@ -26,6 +27,7 @@ PRIMARY = "bench-primary"
 SECONDARY = "bench-secondary"
 COST = (Decimal("2.50") * 41 + Decimal("15.00") * 17) * 85 / 1_000_000
 SQL_TIMEOUT = 5
+CLIENT_MAX_CONNECTIONS = 60
 MARKER_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 
@@ -151,6 +153,36 @@ async def closed_loop(client, count, concurrency, keys, *, mode="ok"):
         for _ in range(concurrency):
             group.create_task(worker())
     return rows, (monotonic_ns() - started) / 1e9
+
+
+async def staggered(client, count, keys, *, interval_ms, mode="sustain"):
+    """Schedule independent arrivals; never hide overload behind a worker semaphore."""
+    rows, lateness_ms = [], []
+    loop = asyncio.get_running_loop()
+    schedule_start = loop.time()
+    started = monotonic_ns()
+
+    async def request(index):
+        deadline = schedule_start + index * interval_ms / 1000
+        await asyncio.sleep(max(0.0, deadline - loop.time()))
+        lateness_ms.append(max(0.0, loop.time() - deadline) * 1000)
+        rows.append(await stream(client, keys[index % len(keys)], mode))
+
+    async with asyncio.TaskGroup() as group:
+        for index in range(count):
+            group.create_task(request(index))
+    return (
+        rows,
+        (monotonic_ns() - started) / 1e9,
+        {
+            "arrival_interval_ms": interval_ms,
+            "scheduled_requests_per_second": 1000 / interval_ms,
+            "schedule_lateness_ms": percentiles(lateness_ms),
+            "scheduled_requests": count,
+            "hard_concurrency_cap": None,
+            "http_client_max_connections": CLIENT_MAX_CONNECTIONS,
+        },
+    )
 
 
 def percentiles(values):
@@ -496,13 +528,19 @@ async def run(args):
             verify=context,
             trust_env=False,
             timeout=httpx.Timeout(15, connect=5),
-            limits=httpx.Limits(max_connections=60, max_keepalive_connections=55),
+            limits=httpx.Limits(
+                max_connections=CLIENT_MAX_CONNECTIONS, max_keepalive_connections=55
+            ),
         ) as client:
             if await db.fetchval("SELECT current_database()") != "tomato_benchmark":
                 raise RuntimeError("Expected isolated tomato_benchmark database.")
             pg_version = await db.fetchval("SHOW server_version")
             pgvector_version = await db.fetchval(
                 "SELECT extversion FROM pg_extension WHERE extname='vector'"
+            )
+            clock_at_start = require_shared_clock(
+                await request_json(client, "GET", f"{MOCK}/__benchmark"),
+                await request_json(client, "GET", f"{GATEWAY}/__benchmark"),
             )
             teams, keys = await create_teams(client, args.teams)
             direct_warmup, _ = await closed_loop(client, 50, 10, [None])
@@ -523,12 +561,20 @@ async def run(args):
                 stages += [("sustained-50", 50, args.sustained, keys)]
                 for label, concurrency, count, workload in stages:
                     mode = "sustain" if label == "sustained-50" else "ok"
+                    paced = mode == "sustain" and args.arrival_pattern == "staggered"
+                    arrival = None
                     async with server_pressure(
                         db, args.sample_db and mode == "sustain"
                     ) as pressure:
-                        rows, duration = await closed_loop(
-                            client, count, concurrency, workload, mode=mode
-                        )
+                        if paced:
+                            rows, duration, arrival = await staggered(
+                                client, count, workload, interval_ms=args.arrival_interval_ms
+                            )
+                            label = "staggered-50"
+                        else:
+                            rows, duration = await closed_loop(
+                                client, count, concurrency, workload, mode=mode
+                            )
                     mock = await request_json(client, "GET", f"{MOCK}/__benchmark")
                     gateway = None
                     if workload is keys:
@@ -537,13 +583,15 @@ async def run(args):
                             db, sorted({row.request_id for row in rows if row.request_id})
                         )
                         gateway = await request_json(client, "GET", f"{GATEWAY}/__benchmark")
-                        if any(
-                            mock[field] != gateway[field] for field in ("boot_id", "time_namespace")
-                        ):
-                            raise RuntimeError(
-                                "Mock and gateway require a shared Linux monotonic clock."
-                            )
+                    clock = require_shared_clock(mock, gateway) if gateway else None
                     scenario = metrics(label, rows, duration, concurrency, mock, gateway)
+                    scenario["load_pattern"] = "staggered" if paced else "closed-loop"
+                    scenario["clock"] = clock
+                    if paced:
+                        # 50 is the nominal scenario target, not a configured cap.
+                        scenario["target_open_streams"] = scenario["configured_concurrency"]
+                        scenario["configured_concurrency"] = None
+                        scenario["arrival"] = arrival
                     scenarios.append(scenario | {"trial": trial, "postgres_activity": pressure})
                     latency = scenario["milliseconds"].get("gateway_added_done", {})
                     print(
@@ -570,6 +618,7 @@ async def run(args):
                     "python": platform.python_version(),
                     "postgresql": pg_version,
                     "pgvector": pgvector_version,
+                    "clock_at_start": clock_at_start,
                 },
                 "mock": {
                     "ttft_seconds": mock["ttft_delay"],
@@ -577,6 +626,7 @@ async def run(args):
                     "sustained_inter_chunk_seconds": mock["sustained_chunk_delay"],
                     "usage": USAGE,
                 },
+                "sustained_arrival_pattern": args.arrival_pattern,
                 "teams": len(teams),
                 "rpm_per_key": 30_000,
                 "direct_warmup_requests": len(direct_warmup),
@@ -591,7 +641,7 @@ async def run(args):
         await db.close(timeout=SQL_TIMEOUT)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trials", type=int, default=2)
     parser.add_argument(
@@ -605,9 +655,28 @@ def main():
     parser.add_argument(
         "--sample-db", action="store_true", help="Sample PostgreSQL waits during sustained load."
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--arrival-pattern",
+        choices=("closed-loop", "staggered"),
+        default="closed-loop",
+        help="Arrival schedule for sustained trials only (warm-up and sweep stay closed-loop).",
+    )
+    parser.add_argument(
+        "--arrival-interval-ms",
+        type=float,
+        default=120.0,
+        help="Fixed interarrival interval in milliseconds for staggered trials.",
+    )
+    args = parser.parse_args(argv)
     if not (1 <= args.trials <= 5 and 50 <= args.sustained <= 1000 and 1 <= args.teams <= 10):
         parser.error("Require 1–5 trials, 50–1,000 sustained requests and 1–10 teams.")
+    if not 1 <= args.arrival_interval_ms <= 1000:
+        parser.error("Require a staggered arrival interval between 1 and 1,000 ms.")
+    return args
+
+
+def main():
+    args = parse_args()
     report, failed = asyncio.run(run(args))
     print(json.dumps(report, indent=2))
     print(f"Normal-path integrity: {report['integrity']['errors'] or 'passed'}", file=sys.stderr)

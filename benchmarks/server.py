@@ -4,13 +4,13 @@ import asyncio
 import os
 import ssl
 from collections import OrderedDict
-from pathlib import Path
 from time import monotonic_ns
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from benchmarks.clock import clock_identity
 from benchmarks.protocol import MARKER, SYNTHETIC_EMAIL, UPSTREAM_KEY, USAGE, event, fragments
 from tomato.gateway.app import create_app
 from tomato.gateway.providers.config import GatewaySettings
@@ -59,8 +59,7 @@ class StreamMeter:
 
     def snapshot(self):
         return {
-            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            "time_namespace": os.readlink("/proc/self/ns/time"),
+            **clock_identity(),
             "spans": self.spans,
             "in_flight": self.in_flight,
         }

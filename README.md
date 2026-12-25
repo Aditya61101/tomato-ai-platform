@@ -8,6 +8,8 @@ Tomato is an internal multi-provider LLM gateway for 40 product teams. It provid
 
 Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phase 1](docs/reports/PHASE_1_REPORT.md), [Phase 2](docs/reports/PHASE_2_REPORT.md), [Phase 3](docs/reports/PHASE_3_REPORT.md), [Phase 4](docs/reports/PHASE_4_REPORT.md), [Phase 5A](docs/reports/PHASE_5A_REPORT.md), [Phase 5B](docs/reports/PHASE_5B_REPORT.md) and [Phase 6A](docs/reports/PHASE_6A_REPORT.md).
 
+**Live deployment:** [https://34.93.135.170/](https://34.93.135.170/) — use **Explore live demo** for restricted judge access. No admin credential is published.
+
 ## Feature status
 
 | Feature | Implementation and evidence | Remaining work |
@@ -18,10 +20,10 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | M4 Semantic cache | Exact-first and pgvector cache with tenant isolation, TTL, threshold, anchor checks and hit-rate metrics. Deterministic tests on real local stores and operator Azure calibration. | Independent review. |
 | M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
 | M6 Prompt registry and evaluations | Team-scoped prompts, immutable versions and datasets, promotion, background evaluations and verified live Azure OpenAI and Gemini comparisons. | Final evaluator walkthrough. |
-| M7 Observability | The dashboard shows request and attempt traces, p50/p95 latency, errors and ledger-derived spend. Backend trace tests use real stores. Browser tests mock the APIs. | Verify the deployed dashboard in Phase 6B. |
-| M8 Reference refund agent | The LangChain agent retains six named mock-order tools, a local clarification tool, and gateway-only model access. Earlier eight operator live checks passed using Gemini; refactored dialogue requires a new live walkthrough. | Verify the deployed demo in Phase 6B. |
-| G1 Admin UI | The console manages teams, keys, budgets, policies, prompts, datasets and evaluations. Playwright covers desktop and mobile workflows with mocked APIs. | Verify operator access in Phase 6B. |
-| G2 Load test | Two measured trials reached 50 open streams. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
+| M7 Observability | The dashboard shows request and attempt traces, p50/p95 latency, errors and ledger-derived spend. Backend trace tests use real stores. Browser tests mock the APIs. | Operator verified production dashboard; recheck final release. |
+| M8 Reference refund agent | The LangChain agent retains six named mock-order tools, a local clarification tool, and gateway-only model access. Earlier eight operator live checks passed using Gemini; refactored dialogue requires a new live walkthrough. | Local refactored conversation verified by operator; final production walkthrough pending. |
+| G1 Admin UI | The console manages teams, keys, budgets, policies, prompts, datasets and evaluations. Playwright covers desktop and mobile workflows with mocked APIs. | Operator verified production UI; final incognito/mobile recheck pending. |
+| G2 Load test | GCP: three closed-loop and three staggered sustained trials completed all 1,200 streams, peaking at 50 and 54 respectively. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
 | G3 Shadow traffic | Pending. | Later work. |
 
 MCP analytics, Platform Copilot and Hindi PII detection are implemented. A/B routing remains pending.
@@ -31,15 +33,20 @@ MCP analytics, Platform Copilot and Hindi PII detection are implemented. A/B rou
 Two isolated Docker Desktop trials completed 400/400 mock-backed gateway requests and each peaked at
 50 simultaneous open SSE streams. Correlated gateway and mock timing gave **3,641 ms and 4,014 ms p95
 gateway-added latency** through DONE, with provider time excluded. The competition target of p95 under
-50 ms remains unmet. Each trial reused one team and key and verified durable accounting and asynchronous
+50 ms remains unmet. On GCP (2 vCPU), closed-loop trials measured 2,185 / 2,154 / 2,243 ms, and staggered 120 ms arrivals measured 131 / 753 / 173 ms. Each trial reused one team and key and verified durable accounting and asynchronous
 trace delivery. [Methodology and results](docs/benchmarks/GATEWAY_LOAD_TEST.md)
 
 ```powershell
 docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml build gateway
 docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml up -d --no-build --wait --wait-timeout 180
-docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml run --no-deps --rm -T driver python /app/scripts/benchmark_gateway.py --sustained-only --sample-db --resilience > gateway-load.json
+docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml run --no-deps --rm -T driver python /app/scripts/benchmark_gateway.py --trials 3 --sustained 200 --resilience > gateway-closed-loop.json
+docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml down --volumes
+docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml up -d --no-build --wait --wait-timeout 180
+docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml run --no-deps --rm -T driver python /app/scripts/benchmark_gateway.py --trials 3 --sustained-only --arrival-pattern staggered --arrival-interval-ms 120 > gateway-staggered.json
 docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml down --volumes
 ```
+
+Use separate benchmark volumes and never load production credentials. The GCP data used a temporary diagnostic wrapper with the same arrival pattern; the native CLI is a new repository implementation, not a fresh measured performance result.
 
 ## Evaluator API and demo access
 
@@ -56,7 +63,7 @@ The separate refund demo opens from the sidebar. Automated tests use the endpoin
 | `GET /api/eval/providers` | Returns exactly `{"providers":[...]}` with sorted, enabled generation provider IDs. |
 | `X-Tomato-Chaos: fail-provider=<name>` | Excludes that provider for one request when evaluator hooks are enabled. |
 
-`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. Production also requires `EVAL_PROVISIONING_ENABLED=true` for team creation. Check the provisioning limits and aggregate budget before opening access. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
+`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. Production also requires `EVAL_PROVISIONING_ENABLED=true` for team creation. Provisioning is intentionally paused during final hardening; the operator must enable and verify it before automated evaluation. Check the provisioning limits and aggregate budget before opening access. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
 
 The local customer demo is at `/refund`. When `REFUND_DEMO_ENABLED=true`, select Asha or Kabir to create fresh synthetic orders and a temporary customer session. Review the amount and use the separate confirmation or decline control. Only the operator sign-in grants administrative access. [Customer demo verification](docs/reports/PHASE_5B_REPORT.md)
 
