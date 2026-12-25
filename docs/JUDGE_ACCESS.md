@@ -62,6 +62,20 @@ monthly-budget follow-up. Explicit time-period changes or requests for fresh dat
 new window. Monthly budgets remain current UTC-month figures. This fixes moving window
 boundaries, but late trace arrival or settlement can still revise historical aggregates.
 The model cannot choose the anchor: the server inserts it from verified context.
+Clearly recognized single-metric team follow-ups use the verified team ID and
+fresh MCP data directly, without requiring the model to repeat an identifier.
+A team must still be in the current active authorized directory. More general
+questions continue to use gateway planning. Tool evidence is available even
+when a deterministic follow-up uses no gateway request. The full reported
+judge sequence now passes the scoped HTTP/MCP regression with synthetic
+upstreams, including first- and second-place references and clear. General model
+planning uses aliases scoped to the current authorized directory; MCP evidence
+retains actual IDs. Invalid plans fail closed rather than silently retrying or
+guessing. Failed turns display a sanitized failure code, support reference and
+any gateway request IDs with copy buttons. These IDs correlate to sidecar logs
+or gateway traces, without storing the chat text in logs. Ranking footnotes
+describe all visible teams, and the documented Copilot team names are labeled as
+internal services without excluding their spend.
 
 Copy JSON is available through the shared viewer for request traces, prompt versions,
 dataset cases and evaluation details, and in MCP and Copilot tool evidence. Copy buttons
@@ -140,7 +154,7 @@ npm run build
 npm test -- demo.spec.ts
 ~~~
 
-The mobile and desktop Playwright cases use mocked HTTP. Targeted tests cover session quota updates and copying the exact JSON. The offline protocol, Copilot and demo regression scripts passed with mocked stores; real Redis checks require the operator environment; the five targeted Playwright cases could not launch here because Chromium is not installed. For deployment acceptance
+The mobile and desktop Playwright cases use mocked HTTP. Targeted tests cover session quota updates and copying the exact JSON. The offline protocol, Copilot and demo regression scripts passed with mocked stores; real Redis checks require the operator environment; the six targeted Playwright cases could not launch here because Chromium's binary is missing. For deployment acceptance
 repeat the walkthrough in incognito, confirm unauthenticated /admin/teams returns
 401, confirm each published team's comparison matches the operator view and verify
 the chat charge appears only under the Copilot team. A live chat may incur charges.

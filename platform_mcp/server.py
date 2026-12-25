@@ -9,11 +9,11 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import demo
 import httpx
-from copilot import chat
+from copilot import chat, failure_response
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
@@ -197,6 +197,9 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
         headers = {"Cache-Control": "no-store"}
         payload = None
         copilot = request.url.path in (chat_path, demo.PREFIX + "mcp/chat")
+        if copilot:
+            request.state.copilot_ids = []
+            request.state.copilot_reference = uuid4().hex
         if not copilot and request.method == "POST":
             try:
                 payload = await request.json()
@@ -254,7 +257,13 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
                 if data is None:
                     data = json.loads(result.content[0].text)
                 return JSONResponse(data, headers=headers)
+        except TimeoutError:
+            if copilot:
+                return failure_response(request, "copilot_timeout")
+            return Response(status_code=504)
         except Exception:
+            if copilot:
+                return failure_response(request, "mcp_unavailable")
             return Response(status_code=502)
 
     chat_path = "/admin/mcp/chat"

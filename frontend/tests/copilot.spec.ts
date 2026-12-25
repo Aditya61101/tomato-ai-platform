@@ -46,3 +46,36 @@ test("Copilot keeps one conversation and clears it explicitly", async ({ page })
   expect(ids).toHaveLength(4);
   expect(ids[3]).not.toBe(ids[0]);
 });
+
+
+test("Copilot keeps sanitized diagnostics and trace IDs on failed turns", async ({ page, context }) => {
+  const traceId = "a".repeat(32);
+  const reference = "b".repeat(32);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("**/admin/**", async route => {
+    const req = route.request();
+    if (!req.url().endsWith("/mcp/chat")) {
+      return route.fulfill({ json: req.url().endsWith("/teams") ? [] :
+        { requests: 0, providers: [], teams: [], items: [], next_offset: null } });
+    }
+    return route.fulfill({status: 502, json: {
+      error: {code:"model_arguments_invalid", message:"The model returned invalid tool arguments.",
+        reference_id:reference},
+      gateway_request_ids:[traceId, "invalid ID"],
+    }});
+  });
+  await page.goto("/");
+  await page.getByLabel("Administrator token").fill("sample");
+  const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  await click("Sign in");
+  await click("Platform Copilot");
+  await page.getByLabel("Question", {exact:true}).fill("Highest spender?");
+  await click("Send");
+  await expect(page.getByRole("alert")).toContainText("The model returned invalid tool arguments.");
+  await expect(page.getByText("Failure code: model_arguments_invalid")).toBeVisible();
+  await expect(page.getByText(reference, {exact:true})).toBeVisible();
+  await expect(page.getByText(traceId, {exact:true})).toBeVisible();
+  await expect(page.getByText("invalid ID", {exact:true})).toHaveCount(0);
+  await click("Copy request ID");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(traceId);
+});

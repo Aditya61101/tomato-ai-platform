@@ -7,7 +7,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from copilot import memory_store
+from copilot import failure_response, memory_store
 from starlette.responses import JSONResponse, Response
 
 PREFIX = "/admin/mcp/demo/"
@@ -252,6 +252,8 @@ async def handle(request, team, read, explore):
     try:
         denied = await authorize(request, path, team)
     except Exception:
+        if path == "mcp/chat":
+            return failure_response(request, "memory_unavailable")
         return Response(status_code=503)
     if denied is not None:
         return denied

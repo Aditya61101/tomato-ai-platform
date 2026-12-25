@@ -112,3 +112,16 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 | Mobile usability | Desktop and mobile Playwright workflows passed with mocked APIs. Repeat over deployed ingress in Phase 6B. |
 | Final load-test results | Published with hardware, workload, concurrency, integrity checks and all comparable trial results. The under-50 ms p95 target remains unmet. [Benchmark report](benchmarks/GATEWAY_LOAD_TEST.md) |
 | Walkthrough | Use the [architecture answers](../ARCHITECTURE.md#walkthrough), phase evidence and Phase 6C measurements. |
+
+## Scoped Copilot follow-up regression
+
+Offline sidecar protocol, admin chat and demo access checks passed, including the
+complete public-session dialogue from ranking to budget, provider and error-rate
+follow-ups, second-place selection, aggregate scope, refused writes and secrets,
+and clear. The public-dialogue test executes the real chat handler with synthetic
+MCP/control results and a deliberately invalid model reference on any unnecessary
+follow-up planning. Model-facing aliases, stale/foreign team rejection, invalid
+plans/arguments, scoped aggregate reads, upstream and Redis failure categories
+and error trace-ID retention pass the targeted checks. The frontend build passed.
+Six targeted browser tests could not start Chromium. Real Redis and the live judge
+dialogue must be rechecked after rebuilding the sidecar. No paid calls were made.

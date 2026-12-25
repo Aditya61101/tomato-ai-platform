@@ -125,11 +125,19 @@ The reply includes answer, tools (validated arguments, latency and structured
 result), and gateway_request_ids. DELETE on the same path accepts conversation_id
 and clears the Redis context. A busy conversation returns 409. Gateway limits
 return 429. Redis or tool failure stops the turn. A failed turn may already
-have incurred usage. No automatic browser retry occurs.
+have incurred usage. No automatic model or browser retry occurs. Errors include
+a fixed error.code and error.message, an opaque error.reference_id, and any
+validated gateway_request_ids received before the failure. The UI displays and
+copies these IDs even on failure. Sanitized sidecar warnings contain only the
+failure category, reference and gateway IDs, never upstream bodies, model
+arguments, user messages, authorization tokens or exception text.
 
 Each turn discovers read-only tools using the internal MCP client. A gateway
-completion selects one of five allowed tools. The backend checks its arguments
-against the discovered schema and calls MCP for fresh data. Recognized missing-reference, write and credential requests are declined before
+completion normally selects one of five allowed tools. For clearly recognized
+single-metric follow-ups referring to a previously verified team, the server
+selects the metric tool and binds the team ID from Redis directly instead.
+The backend checks all arguments against the discovered schema, the current
+authorized team directory and the period rules, then calls MCP for fresh data. Recognized missing-reference, write and credential requests are declined before
 model planning. Other turns validate the planned tool, team and period before
 execution. Common spend, budget, rate and provider answers are formatted directly
 from the fresh tool result. Other supported questions use a second gateway
@@ -137,16 +145,24 @@ completion for summarization. Gateway calls bypass response caching and retain
 normal budget enforcement and tracing. A turn can therefore have zero, one or
 two gateway request IDs. The UI shows when no gateway request was used.
 get_platform_metrics and get_provider_metrics accept an optional team_id.
-Questions can send up to 100 directory entries and selected operational facts
-through the gateway to the configured providers. Only use with authorized data.
+Questions can send up to 100 active, authorized directory entries and selected
+operational facts through the gateway to the configured providers. The sidecar
+assigns temporary T1, T2, etc. aliases to the current team directory; replaces
+UUIDs in the question, recent selections, directory, and summary facts;
+validates the model-facing tool schema; and resolves an allowed alias back to
+the real UUID before final scope/schema validation. Redis, MCP and browser
+evidence retain real identifiers. Inactive references are not usable. Alias
+mapping is recreated per turn and is not persisted. The gateway redactor is
+unchanged. Only use with authorized data.
 
 Redis holds the last six successful selections, typed arguments, team IDs and
 display names, supported period labels and provider identities for 30 minutes
 of inactivity. A single top-ranked team or a team-scoped result establishes
 the next referent. Platform-wide and multi-team results clear the singular
 referent. Monthly budget reads preserve the previous analytics period for the
-same team. Related rolling-period queries recalculate their actual bounds at
-execution time. They are not frozen historical snapshots. The v2 key prefix
+same team. Related rolling-period queries reuse the verified analytics time anchor,
+unless a new period or fresh data is requested. They are not frozen historical
+snapshots and late accounting settlements may still change the totals. The v2 key prefix
 invalidates earlier conversation state and old keys expire naturally. A 90-second per-conversation
 lease serializes turns. Keys use an HMAC of the conversation UUID under the
 admin credential. The console has one shared admin identity. Random conversation
@@ -158,11 +174,13 @@ the current context immediately. Redis holds no raw chat text or old spend total
 ### Acceptance walkthrough
 
 Ask which team spent the most yesterday, then ask which providers that team used
-yesterday. Inspect the second tool's team_id, compare its results with Explorer,
-and look up both gateway request IDs in Traces. Clear chat and confirm the next
+during the same period. Inspect the second tool's team_id, compare its results
+with Explorer, and look up any gateway request IDs in Traces. A deterministic
+follow-up can have tool evidence without a gateway request. Clear chat and confirm the next
 question has no inherited references. Require positive spend in the test window.
-Calendar days use IST and monthly team budgets use UTC. Answers are model
-summaries and can be wrong. The expanded tool result is authoritative.
+Calendar days use IST and monthly team budgets use UTC. Common metrics and
+rankings are formatted from fresh tool results; other supported questions can
+use model summaries and can be wrong. Expanded tool evidence is authoritative.
 Multi-tool joins in one turn, transcript restoration and arbitrary date ranges
 are outside this implementation.
 
@@ -202,3 +220,49 @@ The intent checks are conservative English patterns, not a universal intent
 classifier. Unrecognized paraphrases may need clarification and model-planned
 answers remain fallible. There is no new persistent chat transcript or model
 call. One-tool turns, supported period labels and read-only boundaries remain.
+
+### Scoped follow-up regression
+
+During the live judge walkthrough, highest and second-place rankings used the
+same window, but subsequent budget, provider and error-rate questions returned
+clarification or a generic verification failure. The previous implementation
+asked the planner to reselect a tool and echo the team ID even when both were
+already resolvable. A wrong tool or altered UUID could fail validation. The
+original model responses are not available, so the precise live failure is
+unconfirmed. A simulated malformed UUID reproduces the failure path.
+
+Clear single-metric follow-up questions now bypass model planning, use the
+latest authorized team referent and the existing period anchor, and read fresh
+facts through the same read-only MCP tools. Unrecognized and ambiguous wording
+continues through the existing planner and checks. A removed/inactive referent
+cannot bypass the current directory. Aggregate queries across all demo teams
+do not inherit a selected team even if a team happens to be named "Demo".
+Neither Redis nor the frontend stores canned answers or historical metric totals.
+
+An independent review reported PII false positives on some UUIDs. A synthetic
+numeric UUID is used in the regression to verify that real identifiers never
+reach either model call; this does not claim to measure the global false-positive
+rate. A malformed model selection, invalid alias, raw UUID, named alias substitute,
+extra field, duplicate key, or forged time anchor is rejected without an MCP call
+or automatic retry. An explicit verified reference may supply an omitted argument;
+the actual MCP tool contract remains unchanged.
+
+Rankings retain all visible teams including Copilot. Confirmed usage is unchanged.
+The documented local and production names Platform Copilot and Production Platform
+Copilot receive an "(internal service)" display annotation in Copilot answers.
+It is a naming convention, not a role flag or access rule; renaming a service team
+will remove this annotation. Ranking footnotes refer to all visible teams in the
+time range, not merely the returned top-N subset. The original names and exact
+amounts remain available in evidence.
+
+The extended verify_chat.py and verify_demo.py tests exercise the real chat
+handler with synthetic upstreams, including the complete judge sequence,
+first- and second-place references, current monthly budget, anchored analytics,
+alias isolation and mapping, malformed selections, aggregate scope, refusals,
+clear, failures and preserved request IDs. The old implementation failed the
+new dialogue regression before the contextual fix. All three sidecar scripts
+and the frontend build passed locally; no paid calls were made.
+Live Redis and real provider compatibility remain operator checks. Six targeted
+browser cases (including failed-turn diagnostics and clipboard) were attempted;
+Chromium could not start because its executable was missing. Ruff checks
+remain CI verification (Ruff was unavailable locally).

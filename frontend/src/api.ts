@@ -90,6 +90,23 @@ export type Cell = {
   failure: string | null;
   request_id: string;
 };
+export class ApiError extends Error {
+  readonly code?: string;
+  readonly referenceId?: string;
+  readonly gatewayRequestIds: string[];
+  constructor(message: string, result: unknown) {
+    super(message);
+    this.name = "ApiError";
+    const value = result as {error?: {code?: unknown; reference_id?: unknown}; gateway_request_ids?: unknown} | null;
+    this.code = typeof value?.error?.code === "string" && /^[a-z0-9_]{1,64}$/.test(value.error.code)
+      ? value.error.code : undefined;
+    this.referenceId = typeof value?.error?.reference_id === "string" && /^[a-f0-9]{32}$/.test(value.error.reference_id)
+      ? value.error.reference_id : undefined;
+    this.gatewayRequestIds = Array.isArray(value?.gateway_request_ids)
+      ? value.gateway_request_ids.filter((id): id is string => typeof id === "string" && /^[a-f0-9]{32}$/.test(id))
+      : [];
+  }
+}
 export function client(token: string, demo = false) {
   async function request<T>(
     path: string,
@@ -111,13 +128,14 @@ export function client(token: string, demo = false) {
     });
     const result = await res.json().catch(() => null);
     if (!res.ok)
-      throw Error(
+      throw new ApiError(
         res.status === 401
           ? demo ? "Demo session expired. Sign in again." : "Check your administrator token."
           : result?.error?.message || (res.status === 503 ? "Control service unavailable. Try again later." : res.status === 429 ? "Request limit reached. Try again later." : "") ||
               "Request failed (HTTP " +
                 res.status +
                 "). Check the input and control service.",
+        result,
       );
     if (result === null && res.status !== 204)
       throw Error(
