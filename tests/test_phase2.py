@@ -2,7 +2,7 @@ import asyncio
 import json
 import socket
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -1062,6 +1062,10 @@ async def test_publisher_backpressure_preserves_accounting(stack):
 
 async def test_multi_team_scope_filters_ledger_and_traces_before_aggregation(stack):
     async with stack() as (app, client, _, admin, _, _):
+        # The session-scoped database retains accounting rows from earlier tests.
+        now = datetime.now(UTC)
+        window = {"start": now - timedelta(days=1), "end": now + timedelta(minutes=5)}
+        baseline = (await admin.get("/admin/metrics", params=window)).json()
         visible = []
         private_request = None
         for latency in (10, 30, 9000):
@@ -1106,4 +1110,5 @@ async def test_multi_team_scope_filters_ledger_and_traces_before_aggregation(sta
         assert (
             await admin.get(f"/admin/traces/{private_request}", params=params)
         ).status_code == 404
-        assert (await admin.get("/admin/metrics")).json()["accounting_attempts"] == 5
+        unfiltered = (await admin.get("/admin/metrics", params=window)).json()
+        assert unfiltered["accounting_attempts"] == baseline["accounting_attempts"] + 5
