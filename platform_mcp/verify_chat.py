@@ -45,6 +45,8 @@ async def main():
     # Synthetic UUID with a numeric group that can match the gateway PII patterns.
     team = "12345678-1234-4234-8234-678901234567"
     other = str(uuid4())
+    idle = [str(uuid4()) for _ in range(5)]
+    inactive = str(uuid4())
     store = Store()
     recent = []
     reads = []
@@ -61,6 +63,11 @@ async def main():
                 json=[
                     {"id": team, "name": "Support", "active": True},
                     {"id": other, "name": "Other", "active": True},
+                    *[
+                        {"id": tid, "name": f"Idle {i}", "active": True}
+                        for i, tid in enumerate(idle)
+                    ],
+                    {"id": inactive, "name": "Inactive", "active": False},
                 ],
             )
         reads.append(request.url.params)
@@ -84,6 +91,8 @@ async def main():
         ranked = [{"team_id": team, "confirmed_inr": "12.34"}]
         if request.url.params.get("limit") == "100":
             ranked.append({"team_id": other, "confirmed_inr": "1.25"})
+            ranked.append({"team_id": idle[0], "confirmed_inr": None})
+            ranked.append({"team_id": inactive, "confirmed_inr": "99.99"})
         return httpx.Response(
             200,
             json={
@@ -115,17 +124,32 @@ async def main():
             assert body["tool_choice"] == "required"
             assert data["current_context"] == (data["recent"][-1] if data["recent"] else {})
             recent.append(data["recent"])
+            for entry in data["recent"]:
+                args = entry.get("arguments", {})
+                assert "as_of" not in args and "population" not in args
+                if entry.get("rank") is not None:
+                    assert "limit" not in args
             planned.append(data["question"])
             alias_by_name = {t["name"]: t["id"] for t in data["directory"]}
-            assert set(alias_by_name) == {"Support", "Other"}
+            assert set(alias_by_name) == {"Support", "Other", *(f"Idle {i}" for i in range(5))}
             assert all(re.fullmatch(r"T[1-9][0-9]*", alias) for alias in alias_by_name.values())
             functions = {t["function"]["name"]: t["function"]["parameters"] for t in body["tools"]}
             assert set(functions) == copilot.TOOLS | copilot.LOCAL_PLANS.keys()
             assert "as_of" not in functions["get_platform_metrics"]["properties"]
+            rank_fields = functions["rank_teams_by_spend"]["properties"]
+            assert "population" not in rank_fields and "as_of" not in rank_fields
+            assert rank_fields["include_all"]["type"] == "boolean"
+            assert set(rank_fields["order"]["enum"]) == {"ascending", "descending"}
             choices = functions["get_team_spend"]["properties"]["team_id"]["enum"]
             assert copilot.CURRENT_TEAM in choices and set(alias_by_name.values()) <= set(choices)
             if fault == "limit":
                 return httpx.Response(429, headers=headers)
+            if fault in {"rate_limit_exceeded", "inr_budget_exceeded", "token_budget_exceeded"}:
+                return httpx.Response(
+                    429,
+                    headers=headers,
+                    json={"error": {"code": fault, "message": "private upstream body"}},
+                )
             if fault == "gateway rejected":
                 return httpx.Response(502, text="private upstream body", headers=headers)
             if fault == "gateway timed out":
@@ -270,6 +294,56 @@ async def main():
             )
             assert second_rolling["tools"][0]["result"]["as_of"] == anchor
             assert "Other" in second_rolling["answer"]
+            # The planner can repeat a concrete period rather than same_period.
+            all_ranked = await ask(
+                "list down all the teams in increasing spend order",
+                rank,
+                {"include_all": True, "order": "ascending", "period": "last_7d"},
+            )
+            ranked = all_ranked["tools"][0]["result"]
+            assert ranked["as_of"] == anchor
+            assert ranked["population"] == "all_active" and ranked["order"] == "ascending"
+            assert [r["team_id"] for r in ranked["teams"]] == [*sorted(idle), other, team]
+            assert all(r["confirmed_inr"] == "0" for r in ranked["teams"][:5])
+            assert len(ranked["teams"]) == 7 and inactive not in str(ranked)
+            assert all_ranked["answer"].index("Other") < all_ranked["answer"].index("Support")
+            assert "lowest to highest" in all_ranked["answer"]
+            assert (await ask("How much budget does that team have remaining?"))[
+                "answer"
+            ] == copilot.CLARIFY
+            # Selection after a multi-team list overrides the old referent.
+            selected = await ask(
+                "the second most spending team", rank, {"rank": 2, "period": "last_7d"}
+            )
+            assert selected["tools"][0]["result"]["as_of"] == anchor
+            assert "Other" in selected["answer"]
+            for selector in (current, "Other"):
+                remaining = await ask(
+                    "whats the budget remaining for them",
+                    budget,
+                    {"team_id": selector, "focus": "budget"},
+                )
+                assert remaining["tools"][0]["arguments"]["team_id"] == other
+                assert remaining["answer"].startswith("Other —")
+            # A non-referenced alias, even within the authorized directory, must not replace Other.
+            rejected = await ask("What is left in the allowance?", budget, {"team_id": "Support"})
+            assert rejected["answer"] == copilot.CLARIFY and not rejected["tools"]
+            provider_followup = await ask(
+                "Which services supplied them?",
+                providers,
+                {"team_id": "Other", "period": "last_7d"},
+            )
+            assert provider_followup["tools"][0]["result"]["as_of"] == anchor
+            assert provider_followup["tools"][0]["arguments"]["team_id"] == other
+            # Explicit list order and limit are independent of the previous rank selection.
+            limited = await ask(
+                "Show the two smallest positive spenders",
+                rank,
+                {"limit": 2, "order": "ascending", "period": same},
+            )
+            assert [r["team_id"] for r in limited["tools"][0]["result"]["teams"]] == [other, team]
+            assert len(limited["gateway_request_ids"]) == 1
+            await ask("highest spender", rank, {"rank": 1, "period": same})
             refreshed = await ask(
                 "Which team spent the most in the last seven days?",
                 rank,
@@ -363,6 +437,24 @@ async def main():
                     "model_arguments_invalid",
                 ),
                 ("invalid rank", rank, {"rank": 2, "limit": 1}, "model_arguments_invalid"),
+                (
+                    "mixed rank and all",
+                    rank,
+                    {"rank": 1, "include_all": True},
+                    "model_arguments_invalid",
+                ),
+                (
+                    "mixed limit and all",
+                    rank,
+                    {"limit": 5, "include_all": True},
+                    "model_arguments_invalid",
+                ),
+                (
+                    "injected population",
+                    rank,
+                    {"population": "positive"},
+                    "model_arguments_invalid",
+                ),
                 ("missing team scope", budget, {}, "model_arguments_invalid"),
             ]:
                 before = len(planned)
@@ -370,6 +462,9 @@ async def main():
                 assert len(planned) == before + 1
             for failure_type, code, status, ids in [
                 ("limit", "gateway_limit", 429, 1),
+                ("rate_limit_exceeded", "gateway_rate_limit", 429, 1),
+                ("inr_budget_exceeded", "gateway_inr_budget", 429, 1),
+                ("token_budget_exceeded", "gateway_token_budget", 429, 1),
                 ("gateway rejected", "gateway_failed", 502, 1),
                 ("gateway timed out", "gateway_timeout", 504, 0),
                 ("broken response", "model_plan_invalid", 502, 1),

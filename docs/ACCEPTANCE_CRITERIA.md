@@ -140,3 +140,18 @@ against logical database 14. The external MCP tool list is unchanged.
 Provider intent classification has not been measured by these mocks;
 rebuild the sidecar and perform a bounded live walkthrough before submission.
 No paid provider requests or production changes were made.
+
+
+## Complete rankings and selected-team resolution
+
+All three offline MCP/HTTP integration scripts and Ruff checks passed.
+Synthetic paginated rankings preserve legacy defaults, sort in either order,
+include all seven active teams on explicit all-team requests (including missing
+or null priced charges), exclude inactive teams from Copilot rankings, and
+preserve demo authorization boundaries. Tests exercise selecting a rank after
+an all-team list, the subsequent budget/provider read with a verified current
+alias or symbol, clarification without a singular team, concrete-label period
+reuse, explicit refresh, conflicting scopes/arguments, and separately sanitized
+rate/INR/token quota failures. The existing real Redis CI checks still apply.
+No gateway, deployment, database migration or provider quota changes were
+needed. Live planner and provider behavior must still be verified.

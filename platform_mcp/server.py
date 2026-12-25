@@ -26,6 +26,9 @@ from starlette.responses import JSONResponse, Response
 
 IST = timezone(timedelta(hours=5, minutes=30))
 Period = Literal["yesterday", "today", "last_24h", "last_7d"]
+RankOrder = Literal["descending", "ascending"]
+RankPopulation = Literal["positive", "active_positive", "all_active"]
+MAX_ACTIVE_TEAMS = 100
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 MONEY = "confirmed_inr accounting_attempts unconfirmed_attempts unpriced_confirmed_attempts"
 
@@ -122,8 +125,11 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
         period: Period = "yesterday",
         limit: Annotated[int, Field(ge=1, le=50)] = 5,
         as_of: AwareDatetime | None = None,
+        order: RankOrder = "descending",
+        population: RankPopulation = "positive",
     ) -> dict:
-        """Rank positive confirmed INR spend. Yesterday is the prior IST calendar day."""
+        """Rank confirmed INR spend. All active includes zero-spend teams, ignores limit (max 100).
+        Active positive ranks only active teams with positive spend. Days use IST."""
         anchor = anchor_time(as_of)
         interval = window(period, anchor)
         offset = 0
@@ -131,25 +137,43 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
         async with asyncio.timeout(15):
             for _ in range(10):
                 data = await read("metrics", **interval, limit=100, offset=offset)
-                rows.extend(
-                    select(row, "team_id confirmed_inr")
-                    for row in data["teams"]
-                    if Decimal(row["confirmed_inr"] or "0") > 0
-                )
+                rows.extend(select(row, "team_id confirmed_inr") for row in data["teams"])
                 offset = data["next_offset"]
                 if offset is None:
                     break
             else:
                 raise ValueError("Too many teams for a complete ranking")
-            rows.sort(key=lambda r: (-Decimal(r["confirmed_inr"]), r["team_id"]))
-            if rows:
-                names = {r["id"]: r["name"] for r in await read("teams")}
-                for row in rows[:limit]:
-                    row["team_name"] = names.get(row["team_id"])
+            directory = await read("teams") if rows or population != "positive" else []
+            names = {
+                r["id"]: r["name"] for r in directory if population == "positive" or r.get("active")
+            }
+            if population != "positive":
+                if len(names) > MAX_ACTIVE_TEAMS:
+                    raise ValueError("Too many active teams for a complete ranking")
+                rows = [row for row in rows if row["team_id"] in names]
+            if population == "all_active":
+                # An absent metrics row means no recorded confirmed spend in this window.
+                # Unconfirmed/unpriced counters still describe the whole visible scope.
+                existing = {r["team_id"] for r in rows}
+                for row in rows:
+                    if row["confirmed_inr"] is None:
+                        row["confirmed_inr"] = "0"
+                rows.extend(
+                    {"team_id": tid, "confirmed_inr": "0"} for tid in names.keys() - existing
+                )
+            else:
+                rows = [r for r in rows if Decimal(r["confirmed_inr"] or "0") > 0]
+            direction = -1 if order == "descending" else 1
+            rows.sort(key=lambda r: (direction * Decimal(r["confirmed_inr"] or "0"), r["team_id"]))
+            selected = rows if population == "all_active" else rows[:limit]
+            for row in selected:
+                row["team_name"] = names.get(row["team_id"])
             return {
                 "as_of": anchor.isoformat(),
                 **interval,
-                "teams": rows[:limit],
+                "teams": selected,
+                "order": order,
+                "population": population,
                 **select(data, "unconfirmed_attempts unpriced_confirmed_attempts"),
             }
 

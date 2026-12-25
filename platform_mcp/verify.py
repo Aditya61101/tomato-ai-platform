@@ -1,6 +1,7 @@
 """Offline protocol smoke test with the official client and synthetic control responses."""
 
 import asyncio
+import json
 from datetime import UTC, datetime
 
 import httpx
@@ -19,21 +20,40 @@ async def main():
         "end": "2026-12-25T00:00:00+05:30",
     }
     calls = []
+    other = "b" * 32
+    idle = [str(i) * 32 for i in range(1, 6)]
+    inactive = "c" * 32
 
     def control(req):
         calls.append(req.url.path)
         assert req.method == "GET" and req.headers["authorization"] == "Bearer " + ADMIN
         if req.url.path == "/admin/teams":
-            return httpx.Response(200, json=[{"id": TEAM, "name": "Support"}])
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": TEAM, "name": "Support", "active": True},
+                    {"id": other, "name": "Other", "active": True},
+                    *[
+                        {"id": tid, "name": f"Idle {i}", "active": True}
+                        for i, tid in enumerate(idle)
+                    ],
+                    {"id": inactive, "name": "Inactive", "active": False},
+                ],
+            )
         second = req.url.params.get("offset") == "100"
         return httpx.Response(
             200,
             json={
                 "teams": [
                     {
-                        "team_id": TEAM if second else "b" * 32,
+                        "team_id": TEAM if second else other,
                         "confirmed_inr": "10.000001" if second else "9.99",
-                    }
+                    },
+                    *(
+                        [{"team_id": inactive, "confirmed_inr": "8"}]
+                        if second
+                        else [{"team_id": idle[0], "confirmed_inr": None}]
+                    ),
                 ],
                 "next_offset": None if second else 100,
                 "requests": 4,
@@ -83,6 +103,34 @@ async def main():
                 result = await session.call_tool(name, args)
                 assert not result.isError and expected in str(result), result
                 assert "private" not in str(result)
+            for order, expected in (
+                ("ascending", [*idle, other, TEAM]),
+                ("descending", [TEAM, other, *idle]),
+            ):
+                complete = await session.call_tool(
+                    "rank_teams_by_spend", {"population": "all_active", "order": order}
+                )
+                assert not complete.isError, complete
+                facts = complete.structuredContent or json.loads(complete.content[0].text)
+                assert [row["team_id"] for row in facts["teams"]] == expected
+                assert all(
+                    row["confirmed_inr"] == "0" for row in facts["teams"] if row["team_id"] in idle
+                )
+                assert inactive not in str(facts)
+            legacy = await session.call_tool("rank_teams_by_spend", {"limit": 5})
+            assert not legacy.isError, legacy
+            facts = legacy.structuredContent or json.loads(legacy.content[0].text)
+            assert [row["team_id"] for row in facts["teams"]] == [
+                TEAM,
+                other,
+                inactive,
+            ]
+            active = await session.call_tool(
+                "rank_teams_by_spend", {"population": "active_positive", "order": "ascending"}
+            )
+            assert not active.isError, active
+            facts = active.structuredContent or json.loads(active.content[0].text)
+            assert [row["team_id"] for row in facts["teams"]] == [other, TEAM]
             count = len(calls)
             assert (await session.call_tool("get_request_trace", {"request_id": "../"})).isError
             assert len(calls) == count

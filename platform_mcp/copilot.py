@@ -29,7 +29,10 @@ Use recall_context for recalling the selected team or period, without reading ne
 Use clarify if the question lacks a required reference, is ambiguous, unrelated, requests
 a write, or asks for credentials. Never choose a ranking to resolve an unspecified team.
 Only current_context establishes the current team and period. Older selections are
-history, not a fallback identity after the current reference is cleared.
+history, not a fallback identity after the current reference is cleared. A single
+ranked position establishes the team even after a multi-team list. Singular or
+plural pronouns referring to this selected team should use current_team; do not
+ask for its name again when the reference is present and unambiguous.
 For a follow-up changing only the time range, reuse the current operation, metric focus
 and team scope while selecting the new period.
 For team-scoped tools select current_team for a reference to the team already selected,
@@ -41,8 +44,14 @@ token budget. Set focus to budget for INR or tokens for token usage.
 Use get_provider_metrics for provider usage and cost breakdowns.
 Use get_platform_metrics for latency, error rates, cache, requests, fallbacks or spend
 over a particular analytics period. Set focus to the requested metric when supported.
-Use rank_teams_by_spend with rank for a single position (including runner-up), or limit
-for a list. Set only one of rank or limit. A single highest spender has rank 1.
+Use rank_teams_by_spend with rank for a single position (including selecting the
+runner-up as the current team), limit for a bounded list, or include_all=true for
+every active visible team including those with zero confirmed spend. Set only one
+of rank, limit or include_all. Set order=ascending for least-to-most lists and
+order=descending for most-to-least. Positions are one-based in the requested order
+(default descending, positive confirmed spend only). A highest spender has rank 1.
+A list of all teams does not select a single team. If a follow-up selects another
+rank or changes list order, keep the last verified period unless a new one is requested.
 Preserve a referenced period by selecting same_period; select a new explicit period when
 requested. Set fresh=true when the user asks to refresh the previous period.
 Never invent a time anchor.
@@ -93,7 +102,10 @@ FAILURES = {
     "turn_busy": (409, "Another turn is running."),
     "memory_unavailable": (503, "Conversation storage unavailable. Try again later."),
     "control_unavailable": (503, "Control service unavailable. Try again later."),
-    "gateway_limit": (429, "Gateway limit reached. Check team quota."),
+    "gateway_limit": (429, "Gateway limit reached. Check team quota and gateway traces."),
+    "gateway_rate_limit": (429, "Copilot request rate limit reached. Try again later."),
+    "gateway_inr_budget": (429, "Insufficient monthly Copilot INR budget for this request."),
+    "gateway_token_budget": (429, "Insufficient monthly Copilot token budget for this request."),
     "gateway_timeout": (504, "Gateway did not respond in time."),
     "gateway_failed": (502, "Gateway request failed. Check gateway traces."),
     "model_plan_invalid": (
@@ -223,6 +235,17 @@ class TeamAliases:
                 entry = {
                     k: v for k, v in entry.items() if k not in {"team_id", "team_name", "arguments"}
                 }
+            # Present past selections in the planner's vocabulary, not the
+            # server-only MCP parameters it is prohibited from emitting.
+            if "arguments" in entry:
+                args = dict(entry["arguments"])
+                args.pop("as_of", None)
+                if entry.get("name") == "rank_teams_by_spend":
+                    if args.pop("population", None) == "all_active":
+                        args["include_all"] = True
+                    if entry.get("rank") is not None:
+                        args.pop("limit", None)
+                entry = {**entry, "arguments": args}
             entries.append(entry)
         return self.mask(entries)
 
@@ -247,6 +270,12 @@ class TeamAliases:
             }
             properties["fresh"] = {"type": "boolean"}
         if name == "rank_teams_by_spend":
+            # Population is bound by the server, never chosen as a broader scope by the model.
+            properties.pop("population", None)
+            properties["include_all"] = {
+                "type": "boolean",
+                "description": "List every active visible team, including zero confirmed spend.",
+            }
             properties["limit"] = {k: v for k, v in properties["limit"].items() if k != "default"}
             properties["rank"] = {
                 "type": "integer",
@@ -355,9 +384,10 @@ def resolve_plan(question, history, directory, aliases, name, args):
             team_id = None
         elif selected in aliases.to_id:
             team_id = aliases.to_id[selected]
-            # An alias must identify an explicitly named team; a contextual query
-            # must use the symbolic reference, not ask the model to copy an ID.
-            if not named and not reference:
+            # The alias may identify the explicit team or the verified current
+            # referent, even when the question uses an unfamiliar pronoun.
+            # An arbitrary other alias must never establish a new referent.
+            if not named and not reference and team_id != previous.get("team_id"):
                 return CLARIFY, {}, {}
         else:
             raise CopilotFailure("model_arguments_invalid")
@@ -399,8 +429,18 @@ def resolve_plan(question, history, directory, aliases, name, args):
         related = (
             period == SAME_PERIOD
             or bool(PERIOD_REF.search(q))
-            or (period is None and selected == CURRENT_TEAM and previous.get("period"))
-            or (period is None and rank and rank > 1 and previous.get("period"))
+            or (
+                previous.get("period")
+                and period in {None, previous["period"]}
+                and (
+                    name == "rank_teams_by_spend"
+                    or (
+                        name in TEAM_TOOLS
+                        and args.get("team_id")
+                        and args["team_id"] == previous.get("team_id")
+                    )
+                )
+            )
         )
         if related and not explicit:
             if not previous.get("period"):
@@ -411,10 +451,16 @@ def resolve_plan(question, history, directory, aliases, name, args):
             if not fresh and previous.get("as_of"):
                 args["as_of"] = previous["as_of"]
         args["period"] = period or ("yesterday" if name == "rank_teams_by_spend" else "last_24h")
-    if name == "rank_teams_by_spend" and rank:
-        if "limit" in args and args["limit"] != rank:
+    if name == "rank_teams_by_spend":
+        include_all = args.pop("include_all", False)
+        if include_all and (rank is not None or "limit" in args):
             raise CopilotFailure("model_arguments_invalid")
-        args["limit"] = rank
+        if rank is not None:
+            if "limit" in args and args["limit"] != rank:
+                raise CopilotFailure("model_arguments_invalid")
+            args["limit"] = rank
+        args["population"] = "all_active" if include_all else "active_positive"
+        args.setdefault("order", "descending")
     return None, args, {"focus": focus, "rank": rank}
 
 
@@ -487,16 +533,23 @@ def ranking_holds(facts):
 def formatted_answer(name, args, facts, team_name, *, focus=None, rank=None):
     """Format common financial and rate questions directly from authoritative fields."""
     label = display_team(team_name or args.get("team_id") or "All visible teams")
-    if name == "rank_teams_by_spend" and rank and rank > 1:
+    if name == "rank_teams_by_spend" and rank and (rank > 1 or args.get("order") == "ascending"):
         rows = facts.get("teams", [])
         if len(rows) < rank:
-            return f"Fewer than {rank} teams recorded positive confirmed spend in this period."
+            return (
+                f"Fewer than {rank} active teams recorded positive confirmed spend in this period."
+            )
         row = rows[rank - 1]
         position = "Second" if rank == 2 else f"Rank {rank}"
+        direction = (
+            "lowest positive confirmed spend"
+            if args.get("order") == "ascending"
+            else "confirmed spend"
+        )
         label = display_team(row.get("team_name") or row["team_id"])
         return "\n".join(
             [
-                f"{position} by confirmed spend · {label} · {money(row['confirmed_inr'])}",
+                f"{position} by {direction} · {label} · {money(row['confirmed_inr'])}",
                 pretty_window(facts),
                 *ranking_holds(facts),
             ]
@@ -504,14 +557,25 @@ def formatted_answer(name, args, facts, team_name, *, focus=None, rank=None):
     if name == "rank_teams_by_spend":
         rows = facts.get("teams")
         if isinstance(rows, list):
-            lines = ["Confirmed team spend", pretty_window(facts)]
+            heading = "Confirmed team spend"
+            if args.get("population") == "all_active":
+                heading += " · all active visible teams"
+            if args.get("order") == "ascending":
+                heading += " · lowest to highest"
+            lines = [heading, pretty_window(facts)]
             for i, row in enumerate(rows, 1):
                 lines.append(
                     f"{i}. {display_team(row.get('team_name') or row['team_id'])}: "
                     f"{money(row.get('confirmed_inr'))}"
                 )
             if not rows:
-                lines.append("No positive confirmed team spend in this period.")
+                lines.append(
+                    "No active visible teams."
+                    if args.get("population") == "all_active"
+                    else "No positive confirmed team spend in this period."
+                )
+            if args.get("population") == "all_active" and rows:
+                lines.append("Zero means no recorded priced charge; unresolved costs are excluded.")
             lines.extend(ranking_holds(facts))
             return "\n".join(lines)
     if name == "get_team_spend" and focus in {None, "budget"}:
@@ -638,7 +702,17 @@ async def respond(session, tools, client, question, history, directory, ids):
         if re.fullmatch("[a-f0-9]{32}", rid):
             ids.append(rid)
         if response.status_code == 429:
-            raise CopilotFailure("gateway_limit")
+            # Only expose known gateway codes, not the provider's body or message.
+            limit_codes = {
+                "rate_limit_exceeded": "gateway_rate_limit",
+                "inr_budget_exceeded": "gateway_inr_budget",
+                "token_budget_exceeded": "gateway_token_budget",
+            }
+            try:
+                code = limit_codes.get(response.json()["error"]["code"], "gateway_limit")
+            except (ValueError, KeyError, TypeError):
+                code = "gateway_limit"
+            raise CopilotFailure(code)
         if not response.is_success:
             raise CopilotFailure("gateway_failed")
         try:
@@ -728,7 +802,9 @@ async def respond(session, tools, client, question, history, directory, ids):
             rank = presentation["rank"]
             if rank:
                 team_id = str(UUID(rows[rank - 1]["team_id"])) if len(rows) >= rank else None
-            elif len(rows) == 1:
+            elif (
+                args.get("limit") == 1 and args.get("population") != "all_active" and len(rows) == 1
+            ):
                 team_id = str(UUID(rows[0]["team_id"]))
         team_name = next((t["name"] for t in directory if str(UUID(t["id"])) == team_id), None)
         if team_id and team_name is not None:
@@ -828,9 +904,11 @@ async def chat(request, session, tools, read, admin):
                 stage = "control_unavailable"
                 directory = [
                     {"id": t["id"], "name": t["name"][:100]}
-                    for t in (await read("teams"))[:100]
+                    for t in await read("teams")
                     if t.get("active")
                 ]
+                if len(directory) > 100:
+                    raise CopilotFailure("control_unavailable")
                 stage = "copilot_internal"
                 async with gateway(key) as client:
                     response, updated = await respond(

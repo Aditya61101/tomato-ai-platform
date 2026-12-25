@@ -355,17 +355,31 @@ async def verify_demo_dialogue(control, allowed, team, second, private):
             assert errors["tools"][0]["arguments"]["team_id"] == team
             assert errors["tools"][0]["result"]["end"] == top["end"]
             assert "5.00%" in errors["answer"]
-            runner = await ask("Who was the runner-up?", rank, {"rank": 2, "period": same})
+            all_ranked = await ask(
+                "List every team from least to most spent",
+                rank,
+                {"include_all": True, "order": "ascending", "period": "last_7d"},
+            )
+            assert [r["team_id"] for r in all_ranked["tools"][0]["result"]["teams"]] == [
+                second,
+                team,
+            ]
+            assert all_ranked["tools"][0]["result"]["end"] == top["end"]
+            assert "lowest to highest" in all_ranked["answer"]
+            assert (await ask("How much budget does that team have remaining?"))[
+                "answer"
+            ] == copilot.CLARIFY
+            runner = await ask("Who was the runner-up?", rank, {"rank": 2, "period": "last_7d"})
             assert runner["tools"][0]["result"]["teams"][1]["team_id"] == second
             assert runner["tools"][0]["result"]["end"] == top["end"]
             remaining = await ask(
-                "How much money can it still spend?",
+                "whats the budget remaining for them",
                 budget_tool,
-                {"team_id": current, "focus": "budget"},
+                {"team_id": "Support", "focus": "budget"},
             )
             assert remaining["tools"][0]["arguments"]["team_id"] == second
             assert "₹18.00" in remaining["answer"]
-            assert len(planned) == 7
+            assert len(planned) == 8
             aggregate = await ask(
                 "Compare Azure OpenAI and Gemini expenditure across all demo teams "
                 "over the last seven days.",

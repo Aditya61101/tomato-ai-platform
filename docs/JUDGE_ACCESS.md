@@ -10,7 +10,7 @@ This is public demo access and does not verify a judge's identity.
   request for provider attempts and charges. Empty windows show real empty data.
 - Open Prompts or Datasets, choose View and expand a version. Under Evaluations,
   select Compare and inspect individual traces. New runs and changes require an operator.
-- MCP Explorer runs the five read-only tools. Rankings include only visible teams with positive confirmed spend.
+- MCP Explorer runs the five read-only tools. By default rankings include only visible teams with positive confirmed spend. Choose ascending or descending order and all_active to include every active visible team (including zero recorded priced spend).
   Copilot can compare providers or answer follow-ups within that scope. Try “Which team spent the most in the last seven days?”, then “Which team spent the second most?” and “How much budget does that team have remaining?” Its own
   gateway calls are billed to a separate team. Tool periods are independent of the dashboard.
 - Refund agent opens a separate customer session at /refund. Synthetic orders and
@@ -159,3 +159,20 @@ The mobile and desktop Playwright cases use mocked HTTP. Targeted tests cover se
 repeat the walkthrough in incognito, confirm unauthenticated /admin/teams returns
 401, confirm each published team's comparison matches the operator view and verify
 the chat charge appears only under the Copilot team. A live chat may incur charges.
+
+
+### Final ranking walkthrough
+
+In a fresh Copilot conversation, ask for the highest spender over the last
+seven days, then list every team from least to most spend. Check that the
+second answer uses the same interval, includes the full active demo directory,
+and has ascending confirmed INR (including zero recorded priced amounts).
+A question about "that team" after the list must clarify rather than guess.
+Select the second-highest spender, then ask about its remaining monthly budget
+and the providers used during the same interval in your own words. Compare
+the selected team and dates to the tool evidence. Clear and verify unresolved
+references are refused. Ordinary chat still uses the gateway; the Explorer
+does not. If a turn receives a gateway 429, the safe failure code and trace ID
+distinguish recognized RPM/INR/token limits; do not bypass them.
+The tests for this refinement use simulated planner choices. Live intent
+classification remains an operator acceptance check.

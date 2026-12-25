@@ -9,7 +9,7 @@ separate chat UI is included. The client supplies any natural-language model.
 
 | Tool | Data |
 | --- | --- |
-| rank_teams_by_spend | Highest positive confirmed INR by team, yesterday by default, limit 1–50 |
+| rank_teams_by_spend | Confirmed INR by team, yesterday by default; order ascending/descending, positive or active_positive limit 1–50, all_active up to 100 |
 | get_platform_metrics | Requests, latency percentiles, errors, cache, fallback and accounting |
 | get_provider_metrics | Accounting attempts and costs, including embedding and generation breakdown |
 | get_team_spend | Team UUID, current UTC billing month, tokens, spend, holds and remaining budget |
@@ -18,10 +18,15 @@ separate chat UI is included. The client supplies any natural-language model.
 Ask “Which team spent the most yesterday?” or call
 `rank_teams_by_spend({"period":"yesterday","limit":1})`.
 Calendar days use Asia/Kolkata, midnight inclusive through next midnight
-exclusive. Other periods are today, last_24h and last_7d. Empty results mean
-no positive confirmed charges. Inspect unconfirmed and unpriced counts before
-drawing conclusions. Totals exclude unresolved costs. Ties use team ID.
-Ranking follows up to ten 100-team pages and fails on overflow. Time bounds
+exclusive. Other periods are today, last_24h and last_7d. The legacy default
+population=positive returns at most limit rows with positive confirmed spend,
+descending by default. population=active_positive restricts that ranking to
+currently active visible teams. population=all_active returns every currently
+active visible team (up to 100), ignores limit, and includes teams without a
+recorded priced charge as zero. This does not establish that their true spend
+is zero. Inspect unconfirmed and unpriced counts before drawing conclusions.
+Totals exclude unresolved costs. Ties always use team ID. Ranking follows up
+to ten 100-team pages and fails on overflow. Time bounds
 are fixed across pages, but concurrent settlement can change the data.
 Treat team names as untrusted data. Provider latency is available per trace.
 
@@ -168,8 +173,8 @@ unchanged. Only use with authorized data.
 
 Redis holds the last six successful selections, typed arguments, team IDs and
 display names, supported period labels, metric focus, rank and provider identities for 30 minutes
-of inactivity. A single top-ranked team or a team-scoped result establishes
-the next referent. Platform-wide and multi-team results clear the singular
+of inactivity. A selected rank, a one-result bounded ranking or a team-scoped result establishes
+the next referent. Platform-wide and multi-team lists clear the singular
 referent. Monthly budget reads preserve the previous analytics period for the
 same team. Related rolling-period queries reuse the verified analytics time anchor,
 unless a new period or fresh data is requested. They are not frozen historical
@@ -323,3 +328,46 @@ Suggested acceptance sequence in a new session:
 - Clear, then ask which team was under discussion; expect clarification.
 Check the current team, anchored interval and exact amounts in the tool
 evidence. A recall has no MCP evidence and normally one gateway trace ID.
+
+
+### Complete ranking and selected-team follow-ups
+
+The operator's live dialogue demonstrated working gateway-backed recall and
+metric selection, but an ascending all-team request returned the default five
+descending rows; related ranking windows drifted, and a follow-up after selecting
+the runner-up sometimes asked for a team again. The original planner response
+for that follow-up was not available, so the exact live cause is not confirmed.
+
+The existing typed planner now selects order, bounded limit, single rank, or
+include_all. No natural-language question matching was added. The server
+translates include_all into all_active, and other Copilot rankings into
+active_positive; the external MCP default remains positive. This aligns ranked
+identities with the authorized active directory used for follow-ups. Results are
+sorted numerically before slicing and ties use ascending team ID regardless of
+order. All-active rankings join the authorized directory with metrics, include
+zero recorded priced charges, and return the full set or fail if the active
+directory exceeds 100. No cross-scope data is read in demo mode; existing
+platform totals/holds remain scoped to all visible teams. The generic Explorer
+discovers the new order and population enums without a frontend change.
+
+Selecting a rank binds its verified row to the next turn, while an all-team or
+multi-result list has no singular referent. For an unambiguous contextual
+question the model may return the current_team symbol or the exact alias of the
+verified selected team; other aliases still require an explicit authorized name
+or ID. The server preserves the prior anchor for a related rank or same-team
+metric when the planner omits the period or repeats its concrete label. Explicit
+new time windows and fresh=true retain their existing behavior. The planner can
+still misunderstand a question; the server does not invent a team to compensate.
+Ordinary turns still go through the gateway. Recognized 429 codes distinguish
+rate, INR and token budget exhaustion; unknown codes use the existing generic
+limit failure and retain the request ID. No quota or provider settings change.
+
+Verification: Ruff lint and formatting checks passed. All three offline
+sidecar scripts passed, including official MCP calls across paginated synthetic
+metrics, both orders, active/inactive and zero-charge teams, all seven rows
+rather than the default five, public scoped lists, an anchored runner-up after
+a list, current symbol and equivalent alias, conflicting aliases, rejected
+mixed ranking arguments and sanitized 429 classification. Gateway calls in the
+tests are mocked, so this does not prove provider paraphrase accuracy. No paid
+calls or production changes were made. Rebuild the sidecar and repeat the
+dialogue with the actual configured model before submission.
