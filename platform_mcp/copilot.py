@@ -159,9 +159,7 @@ class TeamAliases:
         for entry in history:
             if entry.get("team_id") and entry["team_id"] not in self.to_alias:
                 entry = {
-                    k: v
-                    for k, v in entry.items()
-                    if k not in {"team_id", "team_name", "arguments"}
+                    k: v for k, v in entry.items() if k not in {"team_id", "team_name", "arguments"}
                 }
             entries.append(entry)
         return self.mask(entries)

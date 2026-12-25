@@ -292,6 +292,7 @@ async def main():
                 result = await ask(question)
                 assert result["answer"] == expected, result
                 assert not result["tools"] and len(reads) == before
+
             async def failure(question, code, status, gateway_ids=1, tool_calls=0):
                 before = len(reads)
                 saved = store.data.copy()
