@@ -99,18 +99,18 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 | Repository is public | Anonymous Git access and public GitHub metadata verified in Phase 6A. |
 | Repository created after the brief unlock | GitHub records creation on Dec 21 at 21:57 IST. The [published rules](https://acciojob.com/aiopen/rules) specify Dec 21 for unlock. Confirm the portal's exact unlock time. |
 | Default branch is `main` | Verified via anonymous GitHub API. |
-| Meaningful commits across the five-day competition window | Verified feature history spans Dec 21–23 IST as of Phase 6A. Check the final history before submitting by Dec 26. |
-| Secrets audit of current content and Git history | See the [Phase 6A audit](reports/PHASE_6A_REPORT.md#security-review). Repeat against the submitted refs. |
-| README setup, feature status and links | [README](../README.md) documents setup, app paths, evaluator endpoints and evidence. Add the public link in Phase 6B. |
+| Meaningful commits across the five-day competition window | GitHub recent listing: 40 commits across Dec 21–25 UTC (Dec 22–25 IST). Confirm the portal time convention and complete the final competition-day check. [Audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md). |
+| Secrets audit of current content and Git history | [Submission audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md#credential-hygiene): zero recognizable patterns in inspected snapshot/available patches; full fetched-ref scan still pending. |
+| README setup, feature status and links | [README](../README.md) documents setup, app paths, evaluator endpoints and evidence. Public GCP link and restricted demo access documented. |
 | Root architecture diagram, data model and trade-offs | [Architecture](../ARCHITECTURE.md). |
 | Environment template | [`.env.example`](../.env.example) with empty credential fields. |
 | AI usage log | [AI usage log](AI_USAGE_LOG.md). Update as later phases are verified. |
-| Test login or restricted demo access | Local temporary customer sessions verified. Verify public demo and operator access from outside the deployment in Phase 6B. |
-| Required endpoints and tool names | The integrated branch retains the [evaluator](API_CONTRACTS.md#mandatory-evaluator-contracts) and [refund](API_CONTRACTS.md#refund-service-port-8002-optional-refund-profile) contracts. Repeat checks against deployed ingress in Phase 6B. |
+| Test login or restricted demo access | Previous operator production verification recorded; final incognito/mobile recheck after final deployment remains pending. |
+| Required endpoints and tool names | The integrated branch retains the [evaluator](API_CONTRACTS.md#mandatory-evaluator-contracts) and [refund](API_CONTRACTS.md#refund-service-port-8002-optional-refund-profile) contracts. Offline checks pass; public evaluator provisioning is intentionally paused. Enable and verify exact contracts in the evaluator window. |
 | Mandatory M1–M8 | Local and operator live evidence is recorded above and in the phase reports. Phase 6B covers deployed runtime verification. |
-| Live deployment and incognito check | Phase 6B. Submit the live link and keep it available through the period specified by the competition. [Published rules](https://acciojob.com/aiopen/rules) |
+| Live deployment and incognito check | Previous deployment verified by the operator. Final clean-session check still required; submit the live link and keep it available through the period specified by the competition. [Published rules](https://acciojob.com/aiopen/rules) |
 | Mobile usability | Desktop and mobile Playwright workflows passed with mocked APIs. Repeat over deployed ingress in Phase 6B. |
-| Final load-test results | Published with hardware, workload, concurrency, integrity checks and all comparable trial results. The under-50 ms p95 target remains unmet. [Benchmark report](benchmarks/GATEWAY_LOAD_TEST.md) |
+| Final load-test results | GCP measured 600/600 closed-loop plus 600/600 staggered sustained streams. Published all six p95 measurements, observed overlap and integrity results. The under-50 ms p95 target remains unmet. [Benchmark report](benchmarks/GATEWAY_LOAD_TEST.md) |
 | Walkthrough | Use the [architecture answers](../ARCHITECTURE.md#walkthrough), phase evidence and Phase 6C measurements. |
 
 ## Scoped Copilot follow-up regression
@@ -173,3 +173,7 @@ needed. Live planner and provider behavior must still be verified.
   remain unchanged. See the [refactor verification report](reports/CONVERSATIONAL_AGENTS_REPORT.md)
   for actual local test counts. Semantic accuracy on live providers is a
   separate operator acceptance step; mocked tool choices cannot establish it.
+
+## Benchmark and submission refinement
+
+The benchmark validates shared Linux boot and monotonic offsets rather than namespace identity; it fails closed on missing or unequal clock evidence. Native fixed-arrival scheduling is opt-in and the default closed-loop workload is unchanged. The 25 December GCP baseline is documented with both workloads and the operator-provided measurements. See [submission compliance audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md) for actual tests, current limitations and release gates. No gateway hot-path or production evaluator settings changed.

@@ -39,12 +39,14 @@ finishes. Peak open SSE counts overlap from the first content event through `[DO
 count includes requests still waiting for first content. Throughput is successful requests per elapsed closed-loop
 second. Normal-path trace and ledger verification includes gateway warm-up requests.
 
+The opt-in `--arrival-pattern staggered --arrival-interval-ms 120` replaces only the sustained stage with independent fixed arrivals. Warm-up, direct mock baseline and optional short-stream sweep remain closed-loop. At the default six-second mock duration, 120 ms targets approximately 50 open streams; actual peak and mean overlap are measured, not guaranteed. There is no driver worker semaphore for staggered arrivals, although the HTTP client limits its connection pool to 60 and each stream retains its timeout. The report records scheduled rate, actual schedule lateness, achieved throughput, peak in-flight and peak open streams. Elapsed throughput includes ramp-up and draining, so it is not the scheduled arrival rate.
+
 ## Measurement boundaries
 
 Benchmark-only ASGI instrumentation records monotonic nanoseconds at request entry and immediately before sending
 each meaningful content event and `[DONE]`. The client correlates gateway spans by gateway request ID and mock spans
 by the synthetic request marker and deployment. The driver checks that both server processes share a Linux boot ID
-and time namespace.
+and `CLOCK_MONOTONIC` offset, not necessarily the same time namespace identifier. Different Linux time namespaces with equal offsets share comparable monotonic timestamps. The driver checks identity before warm-up and after each measured gateway scenario, records the evidence in JSON and fails closed on missing identity, different boot IDs or different offsets.
 
 | Metric | Boundary |
 | --- | --- |
@@ -192,3 +194,58 @@ docker compose --env-file benchmarks/compose.env -p tomato-gateway-benchmark -f 
 ```
 
 
+
+## GCP baseline (25 December 2026)
+
+Operator-provided consolidated JSON from deployed source `a9f6da959ea9427f6587858af51c444502cbde2d`,
+release `agents-a9f6da959ea9`: Ubuntu GCP VM, 2 logical CPUs (Xeon 2.20 GHz),
+7.7 GiB RAM, PostgreSQL 17.10, pgvector 0.8.2, Redis 7.4.12, Python 3.13.15.
+Production remained running on the same VM; benchmark services, network, volumes and credentials
+were isolated. No real provider calls or production accounting mutations were part of the workload.
+The original clock guard rejected different time namespace IDs even though boot IDs and offsets
+matched. The operator patched only the isolated instrumentation/driver and used a temporary
+fixed-arrival wrapper for staggered trials. The native arrival flag and permanent validation
+now reproduce that design; the numbers below are the earlier measured baseline, not new measurements.
+
+| Workload / trial | Complete | Peak / mean open SSE | Gateway added TTFT p95 (ms) | Gateway added DONE p95 (ms) | Pre-provider p95 (ms) | Post-provider p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Closed-loop sustained 1 | 200/200 | 50 / 39.27 | 1765.361 | 2184.700 | 1762.386 | 830.616 |
+| Closed-loop sustained 2 | 200/200 | 50 / 40.21 | 1465.828 | 2154.487 | 1463.578 | 763.847 |
+| Closed-loop sustained 3 | 200/200 | 50 / 38.61 | 1650.079 | 2243.470 | 1647.347 | 838.477 |
+| Staggered 1 | 200/200 | 52 / 40.18 | 103.903 | 131.214 | 100.641 | 64.254 |
+| Staggered 2 | 200/200 | 54 / 40.39 | 485.752 | 752.618 | 472.966 | 326.465 |
+| Staggered 3 | 200/200 | 53 / 40.06 | 141.149 | 173.073 | 139.261 | 69.355 |
+
+Closed-loop short-stream sweep gateway-added DONE p95 (ms):
+
+| Concurrency | Trial 1 | Trial 2 | Trial 3 |
+| ---: | ---: | ---: | ---: |
+| 1 | 94.007 | 101.632 | 73.894 |
+| 10 | 535.886 | 617.400 | 668.778 |
+| 25 | 2045.950 | 1413.304 | 1948.360 |
+| 50 | 3245.801 | 2773.937 | 3118.019 |
+
+All 1,900 normal gateway requests including warm-ups (1,250 closed-loop and 650 staggered)
+matched 1,900 traces and ledger entries; no reported HTTP/SSE problems, pool leaks, invalid timing
+spans or integrity errors. Closed-loop resilience passed fallback, committed interruption and
+cancellation. Both driver invocations exited 0. All six sustained trials missed 50 ms,
+even though staggered arrivals reduced queueing. Pre- and post-provider percentiles must not
+be added: they are independently calculated. Host co-location, synthetic upstream,
+and single-team workload limit generalization. No public Nginx/WAN performance claim is made.
+See [submission audit](../reports/SUBMISSION_COMPLIANCE_AUDIT.md).
+
+### Native staggered reproducibility
+
+Run from the repository root after the original closed-loop benchmark is complete and its
+benchmark-only volumes removed. Use a separate project (a lowercase Compose project name)
+and the same mock delay configuration, without production secrets or stores:
+
+```bash
+docker compose --env-file benchmarks/compose.env -p tomato-benchmark-staggered -f compose.benchmark.yaml build gateway
+docker compose --env-file benchmarks/compose.env -p tomato-benchmark-staggered -f compose.benchmark.yaml up -d --no-build --wait --wait-timeout 180
+docker compose --env-file benchmarks/compose.env -p tomato-benchmark-staggered -f compose.benchmark.yaml run --no-deps --rm -T driver python /app/scripts/benchmark_gateway.py --trials 3 --sustained 200 --sustained-only --arrival-pattern staggered --arrival-interval-ms 120 > gateway-staggered.json
+docker compose --env-file benchmarks/compose.env -p tomato-benchmark-staggered -f compose.benchmark.yaml down --volumes
+```
+
+The unchanged default is closed-loop. Both workloads must be reported separately, including
+unsuccessful trials. Changing the arrival interval or mock duration changes the workload.
