@@ -125,3 +125,18 @@ plans/arguments, scoped aggregate reads, upstream and Redis failure categories
 and error trace-ID retention pass the targeted checks. The frontend build passed.
 Six targeted browser tests could not start Chromium. Real Redis and the live judge
 dialogue must be rechecked after rebuilding the sidecar. No paid calls were made.
+
+## Typed Copilot intent resolution
+
+The three offline sidecar scripts passed using synthetic HTTP/MCP upstreams
+and mocked storage. The admin and public demo dialogues exercise typed local
+context recall, natural-language paraphrase plans, verified current-team
+and anchored-period binding, rank selection, aggregate/clear behavior,
+stale and foreign team rejection, strict argument/schema checks, failures
+and sanitized trace IDs. The planner must return exactly one allowed
+operation; free-text planning replies cannot become factual answers.
+CI includes the sidecar regression scripts and opt-in Redis storage checks
+against logical database 14. The external MCP tool list is unchanged.
+Provider intent classification has not been measured by these mocks;
+rebuild the sidecar and perform a bounded live walkthrough before submission.
+No paid provider requests or production changes were made.

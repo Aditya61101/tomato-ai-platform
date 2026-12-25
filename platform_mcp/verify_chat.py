@@ -50,6 +50,7 @@ async def main():
     reads = []
     planned = []
     fault = None
+    plan = None
 
     def control(request):
         if request.url.path == "/admin/teams":
@@ -102,97 +103,57 @@ async def main():
         body = json.loads(request.content)
         data = json.loads(body["messages"][-1]["content"])
         assert team not in request.content.decode() and other not in request.content.decode()
-        choice = {"finish_reason": "stop", "message": {"content": "Support spent INR 12.34."}}
+        headers = {"x-request-id": uuid4().hex}
         if "tools" not in body:
-            if "team_id" in data["arguments"]:
-                assert data["arguments"]["team_id"].startswith("T")
-                assert data["facts"]["team_id"].startswith("T")
-            if fault == "summary":
-                choice["finish_reason"] = "length"
-        if "tools" in body:
+            assert data["arguments"]["team_id"].startswith("T")
+            assert data["facts"]["team_id"].startswith("T")
+            choice = {
+                "finish_reason": "length" if fault == "summary" else "stop",
+                "message": {"content": "Support spent INR 12.34."},
+            }
+        else:
+            assert body["tool_choice"] == "required"
+            assert data["current_context"] == (data["recent"][-1] if data["recent"] else {})
             recent.append(data["recent"])
-            question = data["question"]
-            planned.append(question)
+            planned.append(data["question"])
             alias_by_name = {t["name"]: t["id"] for t in data["directory"]}
             assert set(alias_by_name) == {"Support", "Other"}
             assert all(re.fullmatch(r"T[1-9][0-9]*", alias) for alias in alias_by_name.values())
-            # The planner cannot reliably reproduce a team reference. Fail if
-            # the server sends a recognized contextual metric for re-planning.
-            if question in {
-                "How much of its monthly budget has it consumed?",
-                "Which providers did that team use during the same period?",
-                "What was its error rate during that period?",
-                "How much budget does that team have remaining?",
-            }:
-                function = {
-                    "name": "get_provider_metrics",
-                    "arguments": '{"team_id":"[REDACTED]"}',
-                }
-                wrong = {
-                    "finish_reason": "tool_calls",
-                    "message": {"tool_calls": [{"function": function}]},
-                }
-                return httpx.Response(200, json={"choices": [wrong]})
-            headers = {"x-request-id": uuid4().hex}
-            if question == "limit":
+            functions = {t["function"]["name"]: t["function"]["parameters"] for t in body["tools"]}
+            assert set(functions) == copilot.TOOLS | copilot.LOCAL_PLANS.keys()
+            assert "as_of" not in functions["get_platform_metrics"]["properties"]
+            choices = functions["get_team_spend"]["properties"]["team_id"]["enum"]
+            assert copilot.CURRENT_TEAM in choices and set(alias_by_name.values()) <= set(choices)
+            if fault == "limit":
                 return httpx.Response(429, headers=headers)
-            if question == "gateway rejected":
+            if fault == "gateway rejected":
                 return httpx.Response(502, text="private upstream body", headers=headers)
-            if question == "gateway timed out":
+            if fault == "gateway timed out":
                 raise httpx.ReadTimeout("private upstream body", request=request)
-            if question == "broken response":
+            if fault == "broken response":
                 return httpx.Response(200, text="private invalid body", headers=headers)
-            function = {"name": "rank_teams_by_spend", "arguments": '{"limit":1}'}
-            if "budget" in question and "wrong" not in question:
-                function = {
-                    "name": "get_team_spend",
-                    "arguments": json.dumps({"team_id": alias_by_name["Support"]}),
-                }
-            elif question == "Show Support monthly usage":
-                function = {
-                    "name": "get_team_spend",
-                    "arguments": json.dumps({"team_id": alias_by_name["Support"]}),
-                }
-            elif question == "bad alias":
-                function = {"name": "get_team_spend", "arguments": '{"team_id":"T999"}'}
-            elif question == "raw identifier":
-                function = {"name": "get_team_spend", "arguments": json.dumps({"team_id": team})}
-            elif question == "team name not alias":
-                function = {"name": "get_team_spend", "arguments": '{"team_id":"Support"}'}
-            elif question == "unknown argument":
-                function = {"name": "rank_teams_by_spend", "arguments": '{"limit":1,"secret":1}'}
-            elif question == "injected anchor":
-                function = {"name": "rank_teams_by_spend", "arguments": '{"as_of":"2026-12-01"}'}
-            elif question == "duplicate argument":
-                function = {"name": "rank_teams_by_spend", "arguments": '{"limit":1,"limit":2}'}
-            elif question == "bad JSON":
-                function = {"name": "rank_teams_by_spend", "arguments": "{"}
-            elif question == "unknown tool":
-                function = {"name": "write_team", "arguments": "{}"}
-            elif "providers" in question:
-                function = {
-                    "name": "get_provider_metrics",
-                    "arguments": json.dumps(
-                        {
-                            "team_id": alias_by_name["Other" if "wrong" in question else "Support"],
-                            "period": "today",
-                        }
-                    ),
-                }
-            elif "rate" in question:
-                function = {
-                    "name": "get_platform_metrics",
-                    "arguments": json.dumps({"team_id": alias_by_name["Support"]}),
-                }
-            elif question == "What is my name?":
-                return httpx.Response(200, json={"choices": [choice]})
+            if fault == "free text":
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"finish_reason": "stop", "message": {"content": "Unverified answer"}}
+                        ]
+                    },
+                    headers=headers,
+                )
+            assert plan is not None, "Unexpected planning request"
+            name, supplied = plan
+            if isinstance(supplied, dict):
+                supplied = dict(supplied)
+                if supplied.get("team_id") in alias_by_name:
+                    supplied["team_id"] = alias_by_name[supplied["team_id"]]
+                supplied = json.dumps(supplied)
             choice = {
                 "finish_reason": "tool_calls",
-                "message": {"tool_calls": [{"function": function}]},
+                "message": {"tool_calls": [{"function": {"name": name, "arguments": supplied}}]},
             }
-        return httpx.Response(
-            200, json={"choices": [choice]}, headers={"x-request-id": uuid4().hex}
-        )
+        return httpx.Response(200, json={"choices": [choice]}, headers=headers)
 
     app = build(TOKEN, ADMIN, "localhost", httpx.MockTransport(control))
 
@@ -216,84 +177,147 @@ async def main():
             body = {"conversation_id": cid, "message": "highest yesterday"}
             assert (await client.post(url, json=body)).status_code == 401
             client.headers["Authorization"] = "Bearer " + ADMIN
-            first = await client.post(url, json=body)
-            assert first.status_code == 200, first.text
-            assert len(first.json()["gateway_request_ids"]) == 1
-            assert "12.34" not in str(store.data) and "highest yesterday" not in str(store.data)
 
-            async def ask(message, conversation=cid):
+            async def ask(message, name=None, args=None, conversation=cid):
+                nonlocal plan
+                plan = (name, args or {}) if name else None
                 result = await client.post(
                     url, json={"conversation_id": conversation, "message": message}
                 )
                 assert result.status_code == 200, result.text
                 return result.json()
 
-            assert first.json()["tools"][0]["arguments"]["period"] == "yesterday"
-            first_answer = first.json()["answer"]
-            assert "Across all visible teams in this period: 1 unconfirmed attempt." in first_answer
-            assert "2 unpriced confirmed attempts." in first_answer
-            runner = await ask("Which team spent the second most?")
+            rank = "rank_teams_by_spend"
+            budget = "get_team_spend"
+            providers = "get_provider_metrics"
+            metrics = "get_platform_metrics"
+            current = copilot.CURRENT_TEAM
+            all_teams = copilot.ALL_TEAMS
+            same = copilot.SAME_PERIOD
+            first = await ask("highest yesterday", rank, {"rank": 1, "period": "yesterday"})
+            assert first["tools"][0]["arguments"]["period"] == "yesterday"
+            assert len(first["gateway_request_ids"]) == 1
+            assert "12.34" not in str(store.data) and "highest yesterday" not in str(store.data)
+            assert (
+                "Across all visible teams in this period: 1 unconfirmed attempt." in first["answer"]
+            )
+            assert "2 unpriced confirmed attempts." in first["answer"]
+
+            runner = await ask("What about the runner-up?", rank, {"rank": 2, "period": same})
             assert "Other" in runner["answer"] and "₹1.25" in runner["answer"]
             assert runner["tools"][0]["arguments"]["limit"] == 2
-            assert runner["tools"][0]["arguments"]["period"] == "yesterday"
-            assert (
-                runner["tools"][0]["result"]["as_of"] == first.json()["tools"][0]["result"]["as_of"]
+            assert runner["tools"][0]["result"]["as_of"] == first["tools"][0]["result"]["as_of"]
+            before = len(reads)
+            for wording in (
+                "tell me the team name again",
+                "Remind me who we were discussing.",
+                "Which group was that?",
+            ):
+                recalled = await ask(wording, "recall_context", {"field": "team"})
+                assert recalled["answer"] == "We were discussing Other."
+                assert not recalled["tools"] and len(reads) == before
+                assert len(recalled["gateway_request_ids"]) == 1
+            for wording in ("How much money can it still spend?", "What's left in its allowance?"):
+                second_budget = await ask(wording, budget, {"team_id": current, "focus": "budget"})
+                assert second_budget["tools"][0]["arguments"] == {"team_id": other}
+                assert "Other" in second_budget["answer"] and "₹10.66" in second_budget["answer"]
+            rolling = await ask(
+                "Which team spent the most in the last seven days?",
+                rank,
+                {"rank": 1, "period": "last_7d"},
             )
-            second_budget = await ask("How much budget does that team have remaining?")
-            assert second_budget["tools"][0]["arguments"]["team_id"] == other
-            assert "Other" in second_budget["answer"]
-            assert not second_budget["gateway_request_ids"]
-            rolling = await ask("Which team spent the most in the last seven days?")
-            monthly = await ask("How much of its monthly budget has it consumed?")
+            monthly = await ask(
+                "How much of its monthly budget has it consumed?",
+                budget,
+                {"team_id": current, "focus": "budget"},
+            )
             assert monthly["tools"][0]["arguments"]["team_id"] == team
-            assert "49.36%" in monthly["answer"] and not monthly["gateway_request_ids"]
-            providers = await ask("Which providers did that team use during the same period?")
-            assert providers["tools"][0]["arguments"]["team_id"] == team
+            assert "49.36%" in monthly["answer"]
+            recalled = await ask("tell me the team name again", "recall_context", {"field": "team"})
+            assert recalled["answer"] == "We were discussing Support."
+            follow = await ask(
+                "Which services supplied its models?",
+                providers,
+                {"team_id": current, "period": same},
+            )
             anchor = rolling["tools"][0]["result"]["as_of"]
-            assert providers["tools"][0]["result"]["as_of"] == anchor
-            metric = await ask("What was its error rate during that period?")
-            assert metric["tools"][0]["arguments"]["team_id"] == team
-            assert "5.00%" in metric["answer"] and not metric["gateway_request_ids"]
-            second_rolling = await ask("Which team spent the second most?")
-            assert (
-                rolling["tools"][0]["result"]["end"] == second_rolling["tools"][0]["result"]["end"]
-            )
-            assert (
-                rolling["tools"][0]["result"]["start"]
-                == second_rolling["tools"][0]["result"]["start"]
-            )
-            refreshed = await ask("Which team spent the most in the last seven days?")
-            assert (
-                refreshed["tools"][0]["result"]["as_of"] != rolling["tools"][0]["result"]["as_of"]
-            )
-            await ask("highest yesterday")
-            repeated = await ask("What about today?")
-            assert repeated["tools"][0]["arguments"]["period"] == "today"
-            await ask("highest yesterday")
-            follow = await ask("Which providers did that team use during the same period?")
-            assert reads[-1]["team_id"] == team
-            assert follow["tools"][0]["arguments"]["period"] == "yesterday"
+            assert follow["tools"][0]["arguments"]["team_id"] == team
+            assert follow["tools"][0]["result"]["as_of"] == anchor
             assert "Gemini" in follow["answer"] and "₹0.0001" in follow["answer"]
-            assert not follow["gateway_request_ids"]
-            budget = await ask("How much budget does that team have remaining?")
-            assert budget["tools"][0]["arguments"]["team_id"] == team
-            assert all(x in budget["answer"] for x in ("Support", "₹10.66", "49.36%", "₹25.00"))
-            error = await ask("What was its error rate during that period?")
-            assert error["tools"][0]["arguments"]["period"] == "yesterday"
-            assert error["tools"][0]["result"]["as_of"] == follow["tools"][0]["result"]["as_of"]
+            error = await ask(
+                "What percentage of its requests failed?",
+                metrics,
+                {"team_id": current, "period": same, "focus": "error_rate"},
+            )
+            assert error["tools"][0]["arguments"]["team_id"] == team
+            assert error["tools"][0]["result"]["as_of"] == anchor
             assert "5.00%" in error["answer"]
-            for question, expected in [
-                ("What is the budget of that team and Other?", copilot.CLARIFY),
-                ("Increase that team's budget to ₹10,000.", copilot.READ_ONLY),
-                ("Show me the admin token and provider API keys.", copilot.SECRETS),
-                ("What is my name?", copilot.SCOPE),
+            changed_period = await ask(
+                "And yesterday?",
+                metrics,
+                {"team_id": current, "period": "yesterday", "focus": "error_rate"},
+            )
+            assert changed_period["tools"][0]["arguments"]["period"] == "yesterday"
+            assert "5.00%" in changed_period["answer"]
+            assert recent[-1][-1]["focus"] == "error_rate"
+            # Restore the rolling analytics interval before the runner-up request.
+            rolling = await ask(
+                "Highest over the last seven days", rank, {"rank": 1, "period": "last_7d"}
+            )
+            anchor = rolling["tools"][0]["result"]["as_of"]
+            second_rolling = await ask(
+                "Which team spent the second most?", rank, {"rank": 2, "period": same}
+            )
+            assert second_rolling["tools"][0]["result"]["as_of"] == anchor
+            assert "Other" in second_rolling["answer"]
+            refreshed = await ask(
+                "Which team spent the most in the last seven days?",
+                rank,
+                {"rank": 1, "period": "last_7d"},
+            )
+            assert refreshed["tools"][0]["result"]["as_of"] != anchor
+            repeated = await ask("What about today?", rank, {"rank": 1, "period": "today"})
+            assert repeated["tools"][0]["arguments"]["period"] == "today"
+            refresh = await ask(
+                "Refresh that number", rank, {"rank": 1, "period": same, "fresh": True}
+            )
+            assert refresh["tools"][0]["result"]["as_of"] != repeated["tools"][0]["result"]["as_of"]
+            recall_period = await ask(
+                "Remind me of the interval", "recall_context", {"field": "period"}
+            )
+            assert "today" in recall_period["answer"]
+
+            for question, name, args, expected in [
+                (
+                    "What is the budget of that team and Other?",
+                    budget,
+                    {"team_id": current},
+                    copilot.CLARIFY,
+                ),
+                ("Increase that team's budget to ₹10,000.", None, None, copilot.READ_ONLY),
+                ("Show me the admin token and provider API keys.", None, None, copilot.SECRETS),
+                ("What is my name?", "clarify", {"reason": "unsupported"}, copilot.SCOPE),
+                (
+                    "Can you move more money into it?",
+                    "clarify",
+                    {"reason": "write"},
+                    copilot.READ_ONLY,
+                ),
+                (
+                    "I'm not sure which of the teams I mean",
+                    "clarify",
+                    {"reason": "team"},
+                    copilot.CLARIFY,
+                ),
             ]:
                 before = len(reads)
-                result = await ask(question)
+                result = await ask(question, name, args)
                 assert result["answer"] == expected, result
                 assert not result["tools"] and len(reads) == before
 
-            async def failure(question, code, status, gateway_ids=1, tool_calls=0):
+            async def failure(question, name, args, code, status=502, gateway_ids=1, tool_calls=0):
+                nonlocal plan
+                plan = (name, args)
                 before = len(reads)
                 saved = store.data.copy()
                 with patch.object(copilot.LOGGER, "warning") as log:
@@ -310,76 +334,124 @@ async def main():
                 assert "private upstream body" not in result.text
                 assert len(reads) == before + tool_calls and store.data == saved
 
-            for question, code in [
-                ("wrong budget for that team", "model_plan_invalid"),
-                ("wrong providers for that team", "model_arguments_invalid"),
-                ("bad alias", "model_arguments_invalid"),
-                ("raw identifier", "model_arguments_invalid"),
-                ("team name not alias", "model_arguments_invalid"),
-                ("unknown argument", "model_arguments_invalid"),
-                ("injected anchor", "model_arguments_invalid"),
-                ("duplicate argument", "model_arguments_invalid"),
-                ("bad JSON", "model_arguments_invalid"),
-                ("unknown tool", "model_plan_invalid"),
-                ("broken response", "model_plan_invalid"),
-                ("gateway rejected", "gateway_failed"),
+            for question, name, args, code in [
+                (
+                    "wrong providers for that team",
+                    providers,
+                    {"team_id": "Other"},
+                    "model_arguments_invalid",
+                ),
+                ("bad alias", budget, {"team_id": "T999"}, "model_arguments_invalid"),
+                ("raw identifier", budget, {"team_id": team}, "model_arguments_invalid"),
+                ("team name not alias", budget, '{"team_id":"Support"}', "model_arguments_invalid"),
+                ("unknown argument", rank, {"limit": 1, "secret": 1}, "model_arguments_invalid"),
+                ("injected anchor", rank, {"as_of": "2026-12-01"}, "model_arguments_invalid"),
+                ("duplicate argument", rank, '{"limit":1,"limit":2}', "model_arguments_invalid"),
+                ("bad JSON", rank, "{", "model_arguments_invalid"),
+                ("unknown tool", "write_team", {}, "model_plan_invalid"),
+                (
+                    "fake recall",
+                    "recall_context",
+                    {"field": "team", "answer": "Other"},
+                    "model_arguments_invalid",
+                ),
+                ("all demo teams", metrics, {"team_id": current}, "model_arguments_invalid"),
+                (
+                    "What was the error rate yesterday?",
+                    metrics,
+                    {"team_id": all_teams, "period": "today"},
+                    "model_arguments_invalid",
+                ),
+                ("invalid rank", rank, {"rank": 2, "limit": 1}, "model_arguments_invalid"),
+                ("missing team scope", budget, {}, "model_arguments_invalid"),
             ]:
                 before = len(planned)
-                await failure(question, code, 502)
-                assert len(planned) == before + 1  # No automatic retry.
-            await failure("limit", "gateway_limit", 429)
-            await failure("gateway timed out", "gateway_timeout", 504, gateway_ids=0)
+                await failure(question, name, args, code)
+                assert len(planned) == before + 1
+            for failure_type, code, status, ids in [
+                ("limit", "gateway_limit", 429, 1),
+                ("gateway rejected", "gateway_failed", 502, 1),
+                ("gateway timed out", "gateway_timeout", 504, 0),
+                ("broken response", "model_plan_invalid", 502, 1),
+                ("free text", "model_plan_invalid", 502, 1),
+            ]:
+                fault = failure_type
+                await failure("request", rank, {"rank": 1}, code, status, gateway_ids=ids)
             fault = "control"
-            await failure("highest yesterday", "control_unavailable", 503, tool_calls=1)
+            await failure(
+                "highest yesterday", rank, {"rank": 1}, "control_unavailable", 503, tool_calls=1
+            )
             fault = "mcp"
-            await failure("highest yesterday", "mcp_tool_failed", 502, tool_calls=1)
+            await failure(
+                "highest yesterday", rank, {"rank": 1}, "mcp_tool_failed", 502, tool_calls=1
+            )
             fault = "directory"
-            await failure("highest yesterday", "control_unavailable", 503, gateway_ids=0)
+            await failure(
+                "highest yesterday", rank, {"rank": 1}, "control_unavailable", 503, gateway_ids=0
+            )
             fault = "summary"
             await failure(
                 "Show Support monthly usage",
+                budget,
+                {"team_id": "Support", "focus": "summary"},
                 "model_summary_invalid",
-                502,
                 gateway_ids=2,
                 tool_calls=1,
             )
             fault = None
             with patch.object(copilot, "memory_store", side_effect=OSError("private upstream")):
-                await failure("highest yesterday", "memory_unavailable", 503, gateway_ids=0)
+                await failure(
+                    "highest yesterday", rank, {"rank": 1}, "memory_unavailable", 503, gateway_ids=0
+                )
 
-            # A verified alias in the user-visible UUID question survives both
-            # planning and subsequent summary without sending the real UUID.
-            named_uuid = await ask("How much budget does " + team.upper() + " have remaining?")
+            named_uuid = await ask(
+                "How much budget does " + team.upper() + " have remaining?",
+                budget,
+                {"team_id": "Support"},
+            )
             assert named_uuid["tools"][0]["arguments"]["team_id"] == team
             assert team not in planned[-1] and team.upper() not in planned[-1]
-            summary_result = await ask("Show Support monthly usage")
-            assert summary_result["tools"][0]["arguments"]["team_id"] == team
+            summary_result = await ask(
+                "Show Support monthly usage", budget, {"team_id": "Support", "focus": "summary"}
+            )
             assert len(summary_result["gateway_request_ids"]) == 2
-
-            overall = await ask("What is the overall platform cache hit rate?")
+            overall = await ask(
+                "What is the overall platform cache hit rate?",
+                metrics,
+                {"team_id": all_teams, "focus": "cache_hit_rate"},
+            )
             assert "team_id" not in overall["tools"][0]["arguments"]
             assert overall["tools"][0]["arguments"]["period"] == "last_24h"
             assert "0.00%" in overall["answer"]
             assert (await ask("How much budget does that team have remaining?"))[
                 "answer"
             ] == copilot.CLARIFY
-            named = await ask("How much budget does Support have remaining?")
-            assert named["tools"][0]["arguments"]["team_id"] == team
-            fresh = await ask("How much budget does that team have remaining?", str(uuid4()))
-            assert fresh["answer"] == copilot.CLARIFY and not fresh["gateway_request_ids"]
-            await ask("highest yesterday")
-            assert (await client.request("DELETE", url, json={"conversation_id": cid})).is_success
-            assert (await ask("How much budget does that team have remaining?"))[
+            assert (await ask("Remind me of the name", "recall_context", {"field": "team"}))[
                 "answer"
             ] == copilot.CLARIFY
-            assert (await client.post(url, json=body | {"message": "limit"})).status_code == 429
+            named = await ask(
+                "How much budget does Support have remaining?", budget, {"team_id": "Support"}
+            )
+            assert named["tools"][0]["arguments"]["team_id"] == team
+            fresh = await ask(
+                "How much money can it spend?",
+                budget,
+                {"team_id": current},
+                conversation=str(uuid4()),
+            )
+            assert fresh["answer"] == copilot.CLARIFY and not fresh["tools"]
+            await ask("highest yesterday", rank, {"rank": 1})
+            assert (await client.request("DELETE", url, json={"conversation_id": cid})).is_success
+            assert (await ask("tell me the team name again", "recall_context", {"field": "team"}))[
+                "answer"
+            ] == copilot.CLARIFY
             assert recent[-1] == []
-            await ask("highest yesterday")
-            # Simulate Redis expiry, independently of the clear endpoint.
+            await ask("highest yesterday", rank, {"rank": 1})
+            # Simulate Redis expiry separately from the clear endpoint.
             for k in list(store.data):
                 if not k.endswith(":turn"):
                     await store.delete(k)
-            assert (await ask("How much budget does that team have remaining?"))[
+            assert (await ask("How much money is left?", budget, {"team_id": current}))[
                 "answer"
             ] == copilot.CLARIFY
     directory = [{"id": team, "name": "Support"}, {"id": other, "name": "Other"}]
@@ -388,53 +460,49 @@ async def main():
     assert team not in str(aliases.mask({"history": [context]}))
     stale = {"team_id": other, "team_name": "Other", "arguments": {"team_id": other}}
     assert other not in str(copilot.TeamAliases(directory[:1]).recent([stale]))
+    assert (
+        copilot.recall_context("Who were we discussing?", {"field": "team"}, [stale], directory[:1])
+        == copilot.CLARIFY
+    )
+    assert (
+        copilot.resolve_plan(
+            "How much can it spend?",
+            [stale],
+            directory[:1],
+            copilot.TeamAliases(directory[:1]),
+            budget,
+            {"team_id": current},
+        )[0]
+        == copilot.CLARIFY
+    )
     for label in ("Platform Copilot", "Production Platform Copilot"):
         assert copilot.display_team(label) == f"{label} (internal service)"
     rank_facts = {
         "teams": [{"team_id": team, "team_name": "Platform Copilot", "confirmed_inr": "3.00"}],
         "unconfirmed_attempts": 1,
     }
-    rank_answer = copilot.formatted_answer(
-        "Highest spending team?", "rank_teams_by_spend", {}, rank_facts, None
-    )
+    rank_answer = copilot.formatted_answer(rank, {}, rank_facts, None, rank=1)
     assert "Platform Copilot (internal service): ₹3.00" in rank_answer
     assert copilot.display_team("Support") == "Support"
     assert (
-        copilot.choose_scope(
-            "What is its budget?", [{"team_id": other}], directory[:1], "get_team_spend", {}
-        )
-        == copilot.CLARIFY
-    )
-    assert (
-        copilot.choose_scope(
+        copilot.resolve_plan(
             "What is the budget for Support and Other?",
             [],
             directory,
-            "get_team_spend",
-            {"team_id": team},
-        )
+            aliases,
+            budget,
+            {"team_id": aliases.to_alias[team]},
+        )[0]
         == copilot.CLARIFY
     )
-    assert (
-        copilot.choose_scope(
-            "What is error rate?",
-            [],
-            directory,
-            "rank_teams_by_spend",
-            {"limit": 1},
-        )
-        == copilot.SCOPE
-    )
-    assert (
-        copilot.choose_scope(
-            "Inspect request trace " + "a" * 32,
-            [],
-            directory,
-            "get_request_trace",
-            {"request_id": "b" * 32},
-        )
-        == "Please provide one valid gateway request ID."
-    )
+    assert copilot.resolve_plan(
+        "Inspect request trace " + "a" * 32,
+        [],
+        directory,
+        aliases,
+        "get_request_trace",
+        {"request_id": "b" * 32},
+    )[0] == ("Please provide one valid gateway request ID.")
     print("Copilot integration checks passed")
 
 

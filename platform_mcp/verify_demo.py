@@ -265,31 +265,22 @@ async def verify_demo_dialogue(control, allowed, team, second, private):
     app = build(TOKEN, ADMIN, "localhost", httpx.MockTransport(control), demo_team=allowed)
     sessions, memory = Sessions(), Store()
     planned = []
+    plan = None
 
     def model(request):
         body = json.loads(request.content)
         data = json.loads(body["messages"][-1]["content"])
         assert all(tid not in request.content.decode() for tid in (team, second, private))
+        assert body["tool_choice"] == "required"
         aliases = {t["name"]: t["id"] for t in data["directory"]}
         assert set(aliases) == {"Demo", "Support"}
-        question = data["question"]
-        planned.append(question)
-        if question.startswith("Which team spent"):
-            function = {"name": "rank_teams_by_spend", "arguments": '{"limit":1}'}
-        elif question.startswith("Compare "):
-            function = {"name": "get_provider_metrics", "arguments": "{}"}
-        elif question.startswith("Budget for"):
-            function = {
-                "name": "get_team_spend",
-                "arguments": json.dumps({"team_id": aliases["Demo"]}),
-            }
-        else:
-            # Simulate an invalid or substituted identifier even though the
-            # previous tool result already contains the correct team.
-            function = {
-                "name": "get_team_spend",
-                "arguments": '{"team_id":"[PHONE]"}',
-            }
+        planned.append(data["question"])
+        assert plan is not None
+        name, args = plan
+        args = dict(args)
+        if args.get("team_id") in aliases:
+            args["team_id"] = aliases[args["team_id"]]
+        function = {"name": name, "arguments": json.dumps(args)}
         choice = {
             "finish_reason": "tool_calls",
             "message": {"tool_calls": [{"function": function}]},
@@ -321,35 +312,65 @@ async def verify_demo_dialogue(control, allowed, team, second, private):
             url = prefix + "mcp/chat"
             cid = str(uuid4())
 
-            async def ask(question):
+            async def ask(question, name=None, args=None):
+                nonlocal plan
+                plan = (name, args or {}) if name else None
                 result = await client.post(url, json={"conversation_id": cid, "message": question})
                 assert result.status_code == 200, result.text
                 assert private not in result.text
                 return result.json()
 
-            highest = await ask("Which team spent the most in the last seven days?")
+            rank = "rank_teams_by_spend"
+            budget_tool = "get_team_spend"
+            current = copilot.CURRENT_TEAM
+            same = copilot.SAME_PERIOD
+            highest = await ask(
+                "Which team spent the most in the last seven days?",
+                rank,
+                {"rank": 1, "period": "last_7d"},
+            )
             top = highest["tools"][0]["result"]
             assert top["teams"][0]["team_id"] == team
-            budget = await ask("How much of its monthly budget has it consumed?")
+            budget = await ask(
+                "How much of its monthly budget has it consumed?",
+                budget_tool,
+                {"team_id": current, "focus": "budget"},
+            )
             assert budget["tools"][0]["arguments"]["team_id"] == team
             assert "15.00%" in budget["answer"]
-            providers = await ask("Which providers did that team use during the same period?")
+            recalled = await ask("tell me the team name again", "recall_context", {"field": "team"})
+            assert recalled["answer"] == "We were discussing Demo." and not recalled["tools"]
+            providers = await ask(
+                "Which providers did that team use during the same period?",
+                "get_provider_metrics",
+                {"team_id": current, "period": same},
+            )
             assert providers["tools"][0]["arguments"]["team_id"] == team
             assert providers["tools"][0]["result"]["end"] == top["end"]
-            errors = await ask("What was its error rate during that period?")
+            errors = await ask(
+                "What fraction of calls failed?",
+                "get_platform_metrics",
+                {"team_id": current, "period": same, "focus": "error_rate"},
+            )
             assert errors["tools"][0]["arguments"]["team_id"] == team
             assert errors["tools"][0]["result"]["end"] == top["end"]
             assert "5.00%" in errors["answer"]
-            runner = await ask("Which team spent the second most?")
+            runner = await ask("Who was the runner-up?", rank, {"rank": 2, "period": same})
             assert runner["tools"][0]["result"]["teams"][1]["team_id"] == second
             assert runner["tools"][0]["result"]["end"] == top["end"]
-            remaining = await ask("How much budget does that team have remaining?")
+            remaining = await ask(
+                "How much money can it still spend?",
+                budget_tool,
+                {"team_id": current, "focus": "budget"},
+            )
             assert remaining["tools"][0]["arguments"]["team_id"] == second
             assert "₹18.00" in remaining["answer"]
-            assert len(planned) == 2
+            assert len(planned) == 7
             aggregate = await ask(
                 "Compare Azure OpenAI and Gemini expenditure across all demo teams "
-                "over the last seven days."
+                "over the last seven days.",
+                "get_provider_metrics",
+                {"team_id": copilot.ALL_TEAMS, "period": "last_7d"},
             )
             assert "team_id" not in aggregate["tools"][0]["arguments"]
             assert (await ask("Increase that team's budget to ₹10,000."))[
@@ -362,15 +383,20 @@ async def verify_demo_dialogue(control, allowed, team, second, private):
             assert (await ask("How much budget does that team have remaining?"))[
                 "answer"
             ] == copilot.CLARIFY
-            assert len(planned) == 3
-            direct_uuid = await ask("Budget for " + team)
+            assert (await ask("Remind me of its name", "recall_context", {"field": "team"}))[
+                "answer"
+            ] == copilot.CLARIFY
+            assert (await ask("tell me the team name again", "recall_context", {"field": "team"}))[
+                "answer"
+            ] == copilot.CLARIFY
+            direct_uuid = await ask("Budget for " + team, budget_tool, {"team_id": "Demo"})
             assert direct_uuid["tools"][0]["arguments"]["team_id"] == team
             assert team not in planned[-1]
-            unknown = await client.post(
-                url, json={"conversation_id": cid, "message": "Budget for " + private}
-            )
-            assert unknown.status_code == 200 and unknown.json()["answer"] == copilot.CLARIFY
-            assert not unknown.json()["tools"] and private not in unknown.text
+            unknown = await ask("Budget for " + private, budget_tool, {"team_id": "Demo"})
+            assert unknown["answer"] == copilot.CLARIFY
+            assert not unknown["tools"]
+            # A malformed selection cannot leak a private team or trigger a data read.
+            plan = (budget_tool, {"team_id": private})
             broken = await client.post(
                 url, json={"conversation_id": cid, "message": "Bad model selection"}
             )
