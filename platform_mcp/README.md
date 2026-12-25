@@ -35,7 +35,7 @@ itself could expose admin privileges. Limit access to trusted operators.
 
 1. Deploy the normal production stack first. In the root-only production
    environment file add MCP_HOST equal to the public IP without scheme or port
-   and a new MCP_TOKEN generated with `openssl rand -hex 32`. Keep ADMIN_TOKEN
+   and, if missing, a new MCP_TOKEN generated with `openssl rand -hex 32`. Keep ADMIN_TOKEN
    unchanged. Set MCP_NETWORK if the production network name differs.
 2. From the checkout run the commands below. The image build runs the official
    client protocol test with synthetic upstream responses. Reapply the host
@@ -92,7 +92,7 @@ tool requests without an LLM. Copilot turns can spend real provider credits.
 
 ### Setup
 
-1. Create a dedicated active team and key in Teams & keys with a small INR
+1. Production releases [bootstrap the Copilot team](../docs/JUDGE_ACCESS.md). For local use, create a dedicated active team and key in Teams & keys with a small INR
    budget and RPM cap. Use only that gateway key for COPILOT_TEAM_API_KEY.
    Keep it in the server environment. Keep the existing MCP_TOKEN, MCP_HOST,
    MCP_NETWORK and ADMIN_TOKEN. No client build variable carries these keys.

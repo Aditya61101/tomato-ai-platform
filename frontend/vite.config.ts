@@ -13,6 +13,7 @@ export default defineConfig({
       "^/refund/(orders\\b|chat\\b|confirm\\b|decline\\b|demo/)":
         "http://127.0.0.1:8002",
       "^/mcp$": "http://127.0.0.1:8090",
+      "^/admin/mcp/demo/": "http://127.0.0.1:8090",
       "^/admin/mcp/(explorer|chat)$": "http://127.0.0.1:8090",
       "^/admin/.+": "http://127.0.0.1:8001",
     },

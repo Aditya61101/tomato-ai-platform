@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Api,
   useList,
   useRead,
   pct,
@@ -147,6 +148,7 @@ function Results({
   const cache = useQueryClient(),
     [trace, show] = useState("");
   const path = base + "/evaluations/" + run.id;
+  const { demo } = useContext(Api);
   const running = ["queued", "running", "cancelling"].includes(run.status);
   const groups = useRead<Group[]>(path + "/comparison", running);
   const cells = useList<Cell>(path + "/results", running);
@@ -156,7 +158,7 @@ function Results({
         <Button variant="outline" onClick={() => cache.invalidateQueries()}>
           Refresh results
         </Button>
-        {running && run.status !== "cancelling" && (
+        {!demo && running && run.status !== "cancelling" && (
           <Form
             path={path + "/cancel"}
             label="Cancel run"
@@ -217,13 +219,14 @@ function Results({
   );
 }
 export function Evaluations({ base }: { base: string }) {
+  const { demo } = useContext(Api);
   const q = useList<Run>(base + "/evaluations", true);
   const [selected, set] = useState("");
   const run = q.data?.find((r) => r.id === selected);
   return (
     <Panel
       title="Evaluation runs"
-      action={<Button onClick={() => set("new")}>New comparison</Button>}
+      action={!demo && <Button onClick={() => set("new")}>New comparison</Button>}
     >
       <State q={q} />
       {q.data && (

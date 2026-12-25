@@ -1,14 +1,17 @@
-"""Read-only operational tools for trusted, platform-wide operators."""
+"""Read-only operations with separate operator and single-team demo tool registries."""
 
 import asyncio
 import hmac
 import json
 import os
+import secrets
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
+import demo
 import httpx
 from copilot import chat
 from mcp import ClientSession
@@ -42,7 +45,7 @@ def window(period, now):
     return {"start": start.isoformat(), "end": end.isoformat()}
 
 
-def build(token, admin, host, transport=None):
+def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
     if min(len(token), len(admin)) < 32 or token == admin or not host:
         raise ValueError("Configure separate MCP and control credentials and an allowed host")
     expected = ("Bearer " + token).encode()
@@ -70,6 +73,9 @@ def build(token, admin, host, transport=None):
                 return response.json()
         except (httpx.HTTPError, ValueError):
             raise ValueError("Control data unavailable or identifier unknown") from None
+
+    if scope:
+        read = demo.scoped_reader(read, scope)
 
     @server.tool(annotations=READ)
     async def get_platform_metrics(
@@ -169,7 +175,7 @@ def build(token, admin, host, transport=None):
     async def explore(request: Request):
         headers = {"Cache-Control": "no-store"}
         payload = None
-        copilot = request.url.path == chat_path
+        copilot = request.url.path in (chat_path, demo.PREFIX + "mcp/chat")
         if not copilot and request.method == "POST":
             try:
                 payload = await request.json()
@@ -197,7 +203,13 @@ def build(token, admin, host, transport=None):
                     if t.annotations and t.annotations.readOnlyHint is True
                 ]
                 if copilot:
-                    return await chat(request, session, tools, read, admin)
+                    return await chat(
+                        request,
+                        session,
+                        tools,
+                        read,
+                        request.state.memory_scope if scope else admin,
+                    )
                 if payload is None:
                     return JSONResponse(
                         [
@@ -225,7 +237,29 @@ def build(token, admin, host, transport=None):
     explorer_path = "/admin/mcp/explorer"
     app.add_route(explorer_path, explore, methods=["GET", "POST"])
 
+    if scope:
+
+        async def visit(request):
+            return await demo.handle(request, scope, read, explore)
+
+        app.state.visit = visit
+
+    if demo_team:
+        # Isolated tool registry and transport. The guest app is never mounted publicly.
+        guest = build(secrets.token_hex(32), admin, host, transport, scope=str(UUID(demo_team)))
+        original = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(application):
+            async with original(application) as state, guest.router.lifespan_context(guest):
+                yield state
+
+        app.router.lifespan_context = lifespan
+
     async def authenticate(request: Request, call_next):
+        if demo_team and request.url.path.startswith(demo.PREFIX):
+            async with asyncio.timeout(70):
+                return await guest.state.visit(request)
         exploring = request.url.path in {explorer_path, chat_path}
         if not exploring and request.url.path != "/mcp":
             return Response(status_code=404)
@@ -236,7 +270,9 @@ def build(token, admin, host, transport=None):
             values[0].encode(), ("Bearer " + admin).encode() if exploring else expected
         ):
             return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        async with asyncio.timeout(70 if request.url.path == chat_path else 20):
+        async with asyncio.timeout(
+            70 if request.url.path in (chat_path, demo.PREFIX + "mcp/chat") else 20
+        ):
             return await call_next(request)
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=authenticate)
@@ -244,4 +280,9 @@ def build(token, admin, host, transport=None):
 
 
 def create_app():
-    return build(os.environ["MCP_TOKEN"], os.environ["ADMIN_TOKEN"], os.environ["MCP_HOST"])
+    return build(
+        os.environ["MCP_TOKEN"],
+        os.environ["ADMIN_TOKEN"],
+        os.environ["MCP_HOST"],
+        demo_team=os.getenv("ADMIN_DEMO_TEAM_ID"),
+    )

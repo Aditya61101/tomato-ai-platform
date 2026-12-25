@@ -75,7 +75,7 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
       <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2 min-w-0">
         {fields.map(([key, f]) => <label key={key}>{title(key)}
           {key === "team_id" ? <select name={key} required={tool.inputSchema.required?.includes(key)} defaultValue="">
-            <option disabled={tool.inputSchema.required?.includes(key)} value="">{tool.inputSchema.required?.includes(key) ? "Choose a team" : "All teams"}</option>
+            <option disabled={tool.inputSchema.required?.includes(key)} value="">{tool.inputSchema.required?.includes(key) ? "Choose a team" : api.demo ? "Demo team" : "All teams"}</option>
             {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select> : f.enum ? <select name={key} defaultValue={f.default}>
             {f.enum.map(v => <option key={v} value={v}>{title(v)}</option>)}
@@ -98,6 +98,7 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
 }
 
 export function Explorer({ teams }: { teams: Team[] }) {
+  const { demo } = useContext(Api);
   const q = useRead<Tool[]>(path);
   const [name, choose] = useState("rank_teams_by_spend");
   const tools = q.data ?? [];
@@ -105,7 +106,7 @@ export function Explorer({ teams }: { teams: Team[] }) {
   return <>
     <div role="status" className="flex items-center gap-2 text-sm">
       <Cable size={17} />{q.isError ? "MCP unavailable. Refresh to retry." :
-        q.isFetching ? "Discovering tools…" : "Connected · " + tools.length + " read-only tools · Platform-wide"}
+        q.isFetching ? "Discovering tools…" : "Connected · " + tools.length + " read-only tools · " + (demo ? "Demo team" : "Platform-wide")}
     </div>
     {!q.isError && selected && <div className="grid gap-5 lg:grid-cols-[minmax(220px,1fr)_2fr] items-start">
       <section className="panel grid gap-2">
@@ -116,10 +117,10 @@ export function Explorer({ teams }: { teams: Team[] }) {
       </section>
       <Runner key={selected.name} tool={selected} teams={teams} />
     </div>}
-    <details className="panel text-sm">
+    {!demo && <details className="panel text-sm">
       <summary className="cursor-pointer font-semibold">Connect an external client</summary>
       <p className="my-3">Use Streamable HTTP with a dedicated operator MCP bearer token. Keep your admin token separate.</p>
       <code className="break-all">{location.origin}/mcp</code>
-    </details>
+    </details>}
   </>;
 }

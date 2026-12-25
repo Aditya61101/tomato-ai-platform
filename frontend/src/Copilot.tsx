@@ -63,7 +63,7 @@ export function Copilot() {
   }
   return <section className="panel flex flex-col gap-4 min-w-0">
     <div className="flex items-center justify-between gap-3 flex-wrap">
-      <span className="text-sm text-muted-foreground">Platform-wide · Read-only · Context expires after 30 minutes idle</span>
+      <span className="text-sm text-muted-foreground">{api.demo ? "Demo team" : "Platform-wide"} · Read-only · Context expires after 30 minutes idle</span>
       <Button variant="outline" disabled={busy || !turns.length} onClick={clear}><Trash2 />Clear chat</Button>
     </div>
     <div ref={log} role="log" aria-label="Conversation" className="overflow-y-auto h-[48dvh] space-y-5 py-2">

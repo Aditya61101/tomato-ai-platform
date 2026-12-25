@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Plus } from "lucide-react";
 import {
+  Api,
   useList,
   useRead,
   money,
@@ -223,6 +224,20 @@ export function Teams({
     </>
   );
 }
+function Cases({ path }: { path: string }) {
+  const [open, show] = useState(false);
+  const q = useList<unknown>(open ? path : "");
+  return (
+    <div className="my-3">
+      <Button variant="outline" onClick={() => show(!open)}>
+        {open ? "Hide cases" : "View labelled cases"}
+      </Button>
+      {open && <State q={q} />}
+      {open && q.data && <Json data={q.data} />}
+    </div>
+  );
+}
+
 export function Registry({
   base,
   kind,
@@ -230,6 +245,7 @@ export function Registry({
   base: string;
   kind: "prompts" | "datasets";
 }) {
+  const { demo } = useContext(Api);
   const path = base + "/" + kind,
     prompt = kind === "prompts",
     noun = prompt ? "prompt" : "dataset";
@@ -244,7 +260,7 @@ export function Registry({
     <>
       <Panel
         title={prompt ? "Prompt registry" : "Labelled datasets"}
-        action={
+        action={!demo &&
           <Button onClick={() => start(true)}>
             <Plus />
             New {noun}
@@ -267,7 +283,7 @@ export function Registry({
                 ? [r.production_version ? "v" + r.production_version : "Unset"]
                 : []),
               <Button variant="outline" onClick={() => select(r)}>
-                Manage
+                {demo ? "View" : "Manage"}
               </Button>,
             ])}
           />
@@ -312,7 +328,8 @@ export function Registry({
                       : "· " + v.case_count + " cases"}
                   </summary>
                   <Json data={v} />
-                  {prompt && v.version !== item.production_version && (
+                  {!prompt && <Cases path={versions + "/" + v.version + "/cases"} />}
+                  {!demo && prompt && v.version !== item.production_version && (
                     <Form
                       path={target + "/promote"}
                       label={"Promote v" + v.version}
@@ -332,7 +349,7 @@ export function Registry({
                   )}
                 </details>
               ))}
-              <h2>New {prompt ? "version" : "snapshot"}</h2>
+              {!demo && <><h2>New {prompt ? "version" : "snapshot"}</h2>
               <Form
                 path={versions}
                 label="Publish immutable revision"
@@ -362,7 +379,7 @@ export function Registry({
                         }
                   }
                 />
-              </Form>
+              </Form></>}
             </>
           )}
         </Modal>

@@ -24,7 +24,7 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | G2 Load test | Two measured trials reached 50 open streams. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
 | G3 Shadow traffic | Pending. | Later work. |
 
-Optional bonuses for MCP analytics, A/B routing and Hindi PII detection remain pending.
+MCP analytics, Platform Copilot and Hindi PII detection are implemented. A/B routing remains pending.
 
 ## Streaming load test
 
@@ -43,6 +43,12 @@ docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml down 
 
 ## Evaluator API and demo access
 
+**Judge sign-in** — Open the deployed console in an incognito tab and choose **Explore live demo**.
+No administrator credential is required. The operator must first [enable a public demo team](docs/JUDGE_ACCESS.md).
+Inspect the last 30 days of traffic, prompt versions, datasets and evaluation comparisons.
+MCP Explorer and Platform Copilot use only the published team. Try “Compare provider costs over the last seven days.”
+The separate refund demo opens from the sidebar. Automated tests use the endpoints below independently.
+
 | Contract | Behavior |
 | --- | --- |
 | `POST /v1/chat/completions` | Send `Authorization: Bearer <key>` with a team API key. Unknown requested model names, including `auto`, use the team's routing policy. |
@@ -50,9 +56,9 @@ docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml down 
 | `GET /api/eval/providers` | Returns exactly `{"providers":[...]}` with sorted, enabled generation provider IDs. |
 | `X-Tomato-Chaos: fail-provider=<name>` | Excludes that provider for one request when evaluator hooks are enabled. |
 
-`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. It can issue independent teams without an INR cap. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
+`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. Production also requires `EVAL_PROVISIONING_ENABLED=true` for team creation. Check the provisioning limits and aggregate budget before opening access. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
 
-The local customer demo is at `/refund`. When `REFUND_DEMO_ENABLED=true`, select Asha or Kabir to create fresh synthetic orders and a temporary customer session. Review the amount and use the separate confirmation or decline control. The operator console at `/admin` requires the administrator token. The public link and external access checks are scheduled for Phase 6B. [Customer demo verification](docs/reports/PHASE_5B_REPORT.md)
+The local customer demo is at `/refund`. When `REFUND_DEMO_ENABLED=true`, select Asha or Kabir to create fresh synthetic orders and a temporary customer session. Review the amount and use the separate confirmation or decline control. Only the operator sign-in grants administrative access. [Customer demo verification](docs/reports/PHASE_5B_REPORT.md)
 
 ## Registered prompts
 

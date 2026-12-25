@@ -1,4 +1,4 @@
-"""Create a dedicated refund team through the private control-plane listener."""
+"""Create a dedicated service team through the private control-plane listener."""
 
 import os
 import sys
@@ -56,9 +56,14 @@ def provision(inr: Decimal, tokens: int, rpm: int) -> str:
 
 if __name__ == "__main__":
     if sys.stdout.isatty():
-        sys.exit("Use release.sh to capture and store the one-time refund key.")
+        sys.exit("Use release.sh to capture and store the one-time service key.")
+    if sys.argv[4:] == ["copilot"]:
+        TEAM_NAME = "Production Platform Copilot"
+        KEY_NAME = "Production Copilot service"
+    elif sys.argv[4:]:
+        sys.exit("Unknown provisioning target.")
     try:
         key = provision(Decimal(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))
         sys.stdout.write(key + "\n")
     except (httpx.HTTPError, InvalidOperation, ValueError, KeyError, IndexError):
-        sys.exit("Private refund provisioning failed. Check the dedicated team and its budgets.")
+        sys.exit("Private service provisioning failed. Check the dedicated team and its budgets.")

@@ -90,14 +90,14 @@ export type Cell = {
   failure: string | null;
   request_id: string;
 };
-export function client(token: string) {
+export function client(token: string, demo = false) {
   async function request<T>(
     path: string,
     method = "GET",
     data?: unknown,
     key?: string,
   ): Promise<T> {
-    const res = await fetch("/admin" + path, {
+    const res = await fetch((demo ? "/admin/mcp/demo" : "/admin") + path, {
       method,
       signal: AbortSignal.timeout(path === "/mcp/chat" ? 75000 : 25000),
       cache: "no-store",
@@ -113,7 +113,8 @@ export function client(token: string) {
     if (!res.ok)
       throw Error(
         res.status === 401
-          ? "Check your administrator token."
+          ? demo ? "Demo session expired. Sign in again." : "Check your administrator token."
+          : demo && res.status === 429 ? "Demo limit reached. Try again later."
           : result?.error?.message ||
               "Request failed (HTTP " +
                 res.status +
@@ -135,7 +136,7 @@ export function client(token: string) {
     } while (offset != null && offset <= 10000);
     return items;
   }
-  return { request, list };
+  return { request, list, demo };
 }
 export const Api = createContext<ReturnType<typeof client>>(null!);
 export function useRead<T>(path: string, interval = false) {

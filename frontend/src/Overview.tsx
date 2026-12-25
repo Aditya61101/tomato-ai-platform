@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import {
   Activity,
   Timer,
@@ -8,6 +8,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import {
+  Api,
   useRead,
   ms,
   pct,
@@ -38,6 +39,7 @@ export function TraceDetail({
   );
 }
 export function Traces({ id, teams, more }: Props & { more?: () => void }) {
+  const { demo } = useContext(Api);
   const [offset, set] = useState(0),
     [detail, inspect] = useState<Trace>();
   const q = useRead<Page<Trace>>(
@@ -56,7 +58,7 @@ export function Traces({ id, teams, more }: Props & { more?: () => void }) {
             All traces <ArrowRight />
           </Button>
         ) : (
-          <small>Last 24 hours · local time</small>
+          <small>{demo ? "Last 30 days" : "Last 24 hours"} · local time</small>
         )
       }
     >

@@ -2,7 +2,7 @@ import { Copilot } from "./Copilot";
 import { Explorer } from "./Explorer";
 import { Refund } from "./Refund";
 import { Headset } from "lucide-react";
-import { useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   QueryClient,
@@ -70,6 +70,7 @@ function Logo() {
   );
 }
 function Console({ logout }: { logout: () => void }) {
+  const { demo } = useContext(Api);
   const [tab, go] = useState(0),
     [scope, set] = useState(""),
     [open, toggle] = useState(false);
@@ -77,7 +78,7 @@ function Console({ logout }: { logout: () => void }) {
     cache = useQueryClient(),
     busy = useIsFetching();
   const teams = q.data ?? [],
-    team = teams.find((t) => t.id === scope),
+    team = demo ? teams[0] : teams.find((t) => t.id === scope),
     id = team?.id ?? "",
     base = "/teams/" + id;
   return (
@@ -114,7 +115,7 @@ function Console({ logout }: { logout: () => void }) {
                 }}
               >
                 <Icon size={18} />
-                {name}
+                {demo && i === 2 ? "Team" : name}
               </button>
             </div>
           ))}
@@ -130,7 +131,7 @@ function Console({ logout }: { logout: () => void }) {
         </nav>
         <div className="mt-auto flex gap-3 items-center border-t border-white/15 pt-5">
           <ShieldCheck size={22} />
-          Administrator
+          {demo ? "Demo viewer" : "Administrator"}
           <button aria-label="Sign out" className="ml-auto" onClick={logout}>
             <LogOut size={18} />
           </button>
@@ -152,7 +153,7 @@ function Console({ logout }: { logout: () => void }) {
 
           <select
             aria-label="Team scope"
-            hidden={tab >= 6}
+            hidden={demo || tab >= 6}
             className="ml-auto"
             value={id}
             onChange={(e) => set(e.target.value)}
@@ -179,16 +180,26 @@ function Console({ logout }: { logout: () => void }) {
             {tab < 2 && (
               <span className="flex items-center gap-2 text-sm text-muted-foreground">
                 <CalendarDays size={16} />
-                Last 24 hours
+                {demo ? "Last 30 days" : "Last 24 hours"}
               </span>
             )}
           </div>
+          {demo && <div className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950">
+            Read-only demo · {team?.name} · 30-minute session · 10 Copilot questions
+          </div>}
           <State q={q} />
           {q.data &&
             (tab === 0 ? (
               <Overview teams={teams} id={id} more={() => go(1)} />
             ) : tab === 1 ? (
               <Traces id={id} teams={teams} />
+            ) : tab === 2 && demo ? (
+              <section className="panel grid gap-3">
+                <h2>{team?.name}</h2>
+                <p>Routing policy · {team?.default_routing_policy}</p>
+                <p>Monthly budget · {team?.budget_inr == null ? "Unlimited" : "₹" + Number(team.budget_inr)} · {team?.budget_tokens ?? "Unlimited"} tokens</p>
+                <p>API keys and configuration are private.</p>
+              </section>
             ) : tab === 2 ? (
               <Teams teams={teams} team={team} choose={set} />
             ) : tab === 7 ? (
@@ -219,15 +230,56 @@ function App() {
   const [session, login] = useState<{
     api: ReturnType<typeof client>;
     cache: QueryClient;
+    expires?: number;
   }>();
   const [busy, set] = useState(false),
     [error, fail] = useState("");
+  useEffect(() => {
+    if (!session?.expires) return;
+    const timer = window.setTimeout(() => {
+      session.cache.clear();
+      login(undefined);
+      fail("Demo session expired. Start a new session to continue.");
+    }, Math.max(0, session.expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [session]);
+
+  async function visit() {
+    set(true);
+    fail("");
+    try {
+      const res = await fetch("/admin/mcp/demo/session", {
+        method: "POST", redirect: "error", cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.status === 429) {
+        fail("Too many demo sessions. Try again in a minute.");
+        return;
+      }
+      if (!res.ok) throw Error();
+      const {token, expires_in} = await res.json();
+      const api = client(token, true);
+      const expires = Date.now() + expires_in * 1000;
+      const teams = await api.request<Team[]>("/teams");
+      if (teams.length !== 1) throw Error();
+      const cache = new QueryClient({defaultOptions: {queries: {
+        retry: false, refetchOnWindowFocus: false, staleTime: 10000,
+      }}});
+      cache.setQueryData(["/teams"], teams);
+      login({api, cache, expires});
+    } catch {
+      fail("The demo is currently unavailable. Please try again later.");
+    } finally {
+      set(false);
+    }
+  }
   if (session)
     return (
       <QueryClientProvider client={session.cache}>
         <Api.Provider value={session.api}>
           <Console
             logout={() => {
+              if (session.api.demo) void session.api.request("/session", "DELETE").catch(() => {});
               session.cache.clear();
               login(undefined);
             }}
@@ -270,6 +322,11 @@ function App() {
           }}
         >
           <h1>Gateway console</h1>
+          <Button type="button" disabled={busy} size="lg" onClick={visit}>
+            Explore live demo <ArrowRight />
+          </Button>
+          <small>Read-only access to one demo team. No token required.</small>
+          <hr />
           <label>
             Administrator token
             <input
@@ -281,7 +338,7 @@ function App() {
             />
           </label>
           {error && <p role="alert">{error}</p>}
-          <Button disabled={busy} size="lg">
+          <Button disabled={busy} variant="outline" size="lg">
             {busy ? "Connecting…" : "Sign in"}
             <ArrowRight />
           </Button>

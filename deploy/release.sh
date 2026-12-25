@@ -70,6 +70,11 @@ for secret in POSTGRES_PASSWORD API_KEY_PEPPER ADMIN_TOKEN EVALUATION_TOKEN \
 done
 grep -Eq '^REFUND_TEAM_API_KEY=(tmt_[0-9a-f]{12}\.[A-Za-z0-9_-]{43})?$' "$env_file" ||
     fail "Set a valid REFUND_TEAM_API_KEY or leave its template entry empty for bootstrap."
+if [[ $action == deploy ]] && grep -q '^COPILOT_TEAM_API_KEY=' "$env_file"; then
+    [[ $(grep -c '^COPILOT_TEAM_API_KEY=' "$env_file") == 1 ]] &&
+        grep -Eq '^COPILOT_TEAM_API_KEY=(tmt_[0-9a-f]{12}\.[A-Za-z0-9_-]{43})?$' "$env_file" ||
+        fail "Use one COPILOT_TEAM_API_KEY entry with a valid key or leave its value empty."
+fi
 tag_pattern='^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$'
 if [[ -f $current ]]; then
     read -r previous_tag <"$current" && [[ $previous_tag =~ $tag_pattern ]] ||
@@ -229,6 +234,19 @@ case $action in
             awk '$0 !~ /^REFUND_TEAM_API_KEY=/' "$env_file" >"$temp"
             printf 'REFUND_TEAM_API_KEY=%s\n' "$refund_key" >>"$temp"
             unset refund_key
+            mv -- "$temp" "$env_file"
+            temp=
+        fi
+        deployment_stage="private Copilot bootstrap"
+        if ! grep -q '^COPILOT_TEAM_API_KEY=.' "$env_file"; then
+            copilot_key=$(compose exec -T control python - 20 100000 30 copilot \
+                <"$root/deploy/provision-refund.py")
+            [[ $copilot_key =~ ^tmt_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}$ ]] ||
+                fail "Private Copilot bootstrap did not return a valid team key."
+            temp=$(mktemp "$state/.production.XXXXXX")
+            awk '$0 !~ /^COPILOT_TEAM_API_KEY=/' "$env_file" >"$temp"
+            printf 'COPILOT_TEAM_API_KEY=%s\n' "$copilot_key" >>"$temp"
+            unset copilot_key
             mv -- "$temp" "$env_file"
             temp=
         fi

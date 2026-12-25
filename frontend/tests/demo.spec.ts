@@ -1,0 +1,55 @@
+import { test, expect } from "@playwright/test";
+
+for (const width of [390, 1440]) {
+  test("Read-only judge session " + width, async ({ page }) => {
+    await page.setViewportSize({width, height: 920});
+    const prefix = "/admin/mcp/demo/";
+    const token = "judge_" + "a".repeat(64);
+    const team = { id: "demo", name: "Refund Intelligence", active: true };
+    let revoked = false;
+    await page.route("**/admin/**", async route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      expect(path.startsWith(prefix)).toBeTruthy();
+      const name = path.slice(prefix.length);
+      if (name === "session" && req.method() === "POST") {
+        expect(req.headers().authorization).toBeUndefined();
+        return route.fulfill({json: {token, expires_in: 1800}});
+      }
+      expect(req.headers().authorization).toBe("Bearer " + token);
+      if (name === "session" && req.method() === "DELETE") {
+        revoked = true;
+        return route.fulfill({status: 204});
+      }
+      expect(req.method()).toBe("GET");
+      const fixtures: Record<string,unknown> = {
+        teams: [team],
+        metrics: {requests: 0, teams: [], providers: [], hits: 0, errors: 0},
+        "mcp/explorer": [],
+        "teams/demo/prompts": {items: [{id:"p", name:"Classifier", identifier:"demo"}]},
+      };
+      return route.fulfill({json:fixtures[name] ?? {items:[]}});
+    });
+    const click = (name:string) => page.getByRole("button",{name,exact:true}).click();
+    await page.goto("/");
+    await click("Explore live demo");
+    await expect(page.getByText(/Read-only demo · Refund Intelligence/)).toBeVisible();
+    const navigate = async (name:string) => {
+      if (width < 1024) await click("Menu");
+      await click(name);
+    };
+    await navigate("Prompts");
+    await click("View");
+    await expect(page.getByText("Publish immutable revision")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await navigate("Evaluations");
+    await expect(page.getByText("New comparison")).toHaveCount(0);
+    await navigate("Platform Copilot");
+    await expect(page.getByText(/Demo team · Read-only/)).toBeVisible();
+    expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
+    if (width < 1024) await click("Menu");
+    await click("Sign out");
+    await expect.poll(() => revoked).toBeTruthy();
+    await expect(page.getByLabel("Administrator token")).toBeVisible();
+  });
+}

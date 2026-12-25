@@ -15,6 +15,7 @@ STATE = Path("/etc/tomato")
 BACKUPS = Path("/var/backups/tomato")
 MARKER = STATE / "current-release"
 ENV_FILE = STATE / "production.env"
+COPILOT_KEY = "tmt_abcdef123456." + "z" * 43
 REFUND_KEY = "tmt_123456789abc." + "x" * 43
 
 
@@ -39,6 +40,8 @@ def compose_event(args):
             return "backup"
         if executable == "pg_restore":
             return "archive-list" if "--list" in command else "archive-read"
+        if arguments == ["-", "20", "100000", "30", "copilot"]:
+            return "copilot-bootstrap"
         return "refund-bootstrap" if arguments[0] == "-" else f"ready-{service}"
     raise AssertionError(f"Unexpected Compose operation: {action}")
 
@@ -73,6 +76,8 @@ def fake_command(exe, args):
         print("synthetic archive")
     elif event.endswith(":refund-bootstrap"):
         print(REFUND_KEY)
+    elif event.endswith(":copilot-bootstrap"):
+        print(COPILOT_KEY)
     return 0
 
 
@@ -112,7 +117,28 @@ class ReleaseChecks(unittest.TestCase):
         )
         events = (self.bin / "events").read_text().splitlines()
         self.assertNotIn(REFUND_KEY, result.stdout + result.stderr)
+        self.assertNotIn(COPILOT_KEY, result.stdout + result.stderr)
         return result, events
+
+    def test_copilot_bootstrap_upgrades_old_env_once(self):
+        ENV_FILE.write_text(ENV_FILE.read_text().replace("COPILOT_TEAM_API_KEY=\n", ""))
+        result, events = self.run_script("deploy", "candidate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events.count("candidate:copilot-bootstrap"), 1)
+        self.assertIn(f"COPILOT_TEAM_API_KEY={COPILOT_KEY}\n", ENV_FILE.read_text())
+        self.assertEqual(ENV_FILE.stat().st_mode & 0o777, 0o600)
+        result, events = self.run_script("deploy", "second")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("second:copilot-bootstrap", events)
+        self.assertEqual(ENV_FILE.read_text().count(COPILOT_KEY), 1)
+
+    def test_copilot_failure_stops_release(self):
+        result, events = self.run_script(
+            "deploy", "candidate", failures={"candidate:copilot-bootstrap": 77}
+        )
+        self.assertEqual(result.returncode, 77, result.stderr)
+        self.assertNotIn("candidate:start", events)
+        self.assertFalse(MARKER.exists())
 
     def test_backup_failure_recovers_previous_release_before_migrations(self):
         MARKER.write_text("previous\n")
