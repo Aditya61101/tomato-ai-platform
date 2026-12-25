@@ -14,6 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from platform_mcp.gateway_model import GatewayModelError
 from tomato.db.refund import RefundOrder
 from tomato.refund.agent import InvalidTurn, run
 from tomato.refund.demo import authenticate, create_session
@@ -138,6 +139,8 @@ def create_app(settings: Settings | None = None, transport=None):
                     body.conversation_id,
                     config.refund_conversation_ttl_seconds,
                 )
+        except GatewayModelError as exc:
+            status = {400: 400, 429: 429}.get(exc.status, 502)
         except httpx.HTTPStatusError as exc:
             status = {400: 400, 429: 429}.get(exc.response.status_code, 502)
         except (

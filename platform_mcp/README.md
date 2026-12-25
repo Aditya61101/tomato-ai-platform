@@ -137,34 +137,31 @@ copies these IDs even on failure. Sanitized sidecar warnings contain only the
 failure category, reference and gateway IDs, never upstream bodies, model
 arguments, user messages, authorization tokens or exception text.
 
-Each turn discovers the five read-only MCP tools. A gateway tool-choice-required
-completion selects one typed operation: a discovered analytics tool, local
-recall_context (team or period), or local clarify (including refusals).
-There are no question-specific dispatch branches or keyword-based metric
-selectors. The planner selects semantic scope, period, rank and metric focus.
+Each turn discovers the five read-only MCP tools and runs LangChain's
+`create_agent` with a shared async Tomato gateway chat-model adapter and
+direct-return tools. Exactly one gateway completion chooses a discovered
+analytics tool, local recall_context (team or period), or local clarify
+(including refusals). No preflight keyword checks, conversational regex,
+question allowlist, separate intent classifier or second summary model call
+remain. The model chooses semantic scope, period, rank and metric focus.
 It can use current_team, all_visible_teams or a current directory alias for
 scope, and same_period for the prior verified analytics interval. These
 planner-only arguments never reach the external MCP API. The server binds
 them to the current authorized directory and latest verified context,
-validates explicit team IDs/names and literal period constraints, and checks
-the original MCP schema before executing any metric read. Context recall
-uses the current directory label or verified period and does not call MCP.
-No arbitrary model text is accepted as the result of planning.
-Obvious write, credential and missing-reference requests can still be refused
-in preflight without a model call. Other requests, including paraphrased
-refusals, use the typed intent planner. Common budgets, rankings, rates and
-provider answers are formatted from the fresh tool result using the typed
-focus. Less common supported queries can use a second gateway summary.
-One planning call is now needed for ordinary follow-ups and recalls; this
-trades the old keyword fast path for natural language coverage. Plans can
-still misunderstand a question or fail; there is no automatic retry. Gateway
-calls retain normal budget enforcement and tracing. The UI distinguishes
-tool evidence from gateway request IDs.
+validates literal team/request identifiers and the original MCP schema,
+and executes only the permitted read. The remaining regular expressions
+validate identifiers, not intent. Context recall uses the directory label
+or verified period without a metric read. All supported facts, including
+summary metrics and request traces, are rendered locally; arbitrary model
+text cannot become an answer. Each ordinary turn, including clarification
+and refusals, consumes one gateway completion. No automatic retry occurs.
+A valid semantic plan can still misunderstand the question. The UI exposes
+tool evidence and gateway request IDs.
 get_platform_metrics and get_provider_metrics accept an optional team_id.
 Questions can send up to 100 active, authorized directory entries and selected
 operational facts through the gateway to the configured providers. The sidecar
 assigns temporary T1, T2, etc. aliases to the current team directory; replaces
-UUIDs in the question, recent selections, directory, and summary facts;
+UUIDs in the question, recent selections and directory;
 validates the model-facing tool schema; and resolves an allowed alias back to
 the real UUID before final scope/schema validation. Redis, MCP and browser
 evidence retain real identifiers. Inactive references are not usable. Alias
@@ -176,8 +173,8 @@ display names, supported period labels, metric focus, rank and provider identiti
 of inactivity. A selected rank, a one-result bounded ranking or a team-scoped result establishes
 the next referent. Platform-wide and multi-team lists clear the singular
 referent. Monthly budget reads preserve the previous analytics period for the
-same team. Related rolling-period queries reuse the verified analytics time anchor,
-unless a new period or fresh data is requested. They are not frozen historical
+same team. When the model selects same_period, related queries reuse the verified analytics time anchor,
+unless fresh=true is selected. An explicit new period starts a new window. They are not frozen historical
 snapshots and late accounting settlements may still change the totals. The v2 key prefix
 invalidates earlier conversation state and old keys expire naturally. A 90-second per-conversation
 lease serializes turns. Keys use an HMAC of the conversation UUID under the
@@ -194,9 +191,8 @@ during the same period. Inspect the second tool's team_id, compare its results
 with Explorer, and look up any gateway request IDs in Traces. Ask to recall the team name; it should return the current name with no MCP
 metric call and a planner gateway request ID. Clear chat and confirm the next
 question has no inherited references. Require positive spend in the test window.
-Calendar days use IST and monthly team budgets use UTC. Common metrics and
-rankings are formatted from fresh tool results; other supported questions can
-use model summaries and can be wrong. Expanded tool evidence is authoritative.
+Calendar days use IST and monthly team budgets use UTC. Every supported factual
+answer is formatted from fresh tool results. Expanded tool evidence is authoritative.
 Multi-tool joins in one turn, transcript restoration and arbitrary date ranges
 are outside this implementation.
 
@@ -204,10 +200,10 @@ are outside this implementation.
 ### Conversational refinement verification
 
 The operator observed a fresh conversation incorrectly resolving "that team"
-by ranking yesterday's spend. The revised code refuses this request without
-a gateway completion or MCP data call. The planner is still useful for
-natural language, but cannot replace an explicit reference with a different
-team or a different metric on recognized request patterns.
+by ranking yesterday's spend. The earlier preflight refused this request without a gateway completion.
+The current LangChain refactor removes that wording-dependent shortcut.
+The model should select clarify or an unresolved current_team, and the
+server will not bind a missing current reference.
 
 The monthly usage tool now exposes the existing control response's budget_inr
 and budget_tokens fields additively. Confirmed consumption is confirmed_inr
@@ -229,7 +225,7 @@ to checking deletion. No paid provider requests were made.
 Rebuild only the sidecar, restart the frontend, then rerun verify_chat.py with
 VERIFY_COPILOT_REDIS=1 and the acceptance walkthrough. After clearing, ask
 "How much budget does that team have remaining?" The response should request a
-name or ID, with no tool or gateway request. Check write/credential refusals
+name or ID, with no MCP metric read (normally one gateway request). Check write/credential refusals
 and compare a monthly budget with holds to the Explorer result.
 
 The previous implementation used conservative English intent patterns. The
@@ -257,7 +253,7 @@ Neither Redis nor the frontend stores canned answers or old metric totals.
 
 An independent review reported PII false positives on some UUIDs. A synthetic
 numeric UUID is used in the regression to verify that real identifiers never
-reach either model call; this does not claim to measure the global false-positive
+reach the model in the directory or stored context; this does not claim to measure the global false-positive
 rate. A malformed model selection, invalid alias, raw UUID, named alias substitute,
 extra field, duplicate key, or forged time anchor is rejected without an MCP call
 or automatic retry. The required symbolic current_team selection resolves the latest verified
@@ -297,8 +293,8 @@ to the verified interval unless refreshed, and renders the requested rank
 from fresh confirmed-spend rows. A list of multiple teams does not establish
 a singular team. Recall does not mutate context or fetch metric values; a
 clear, expired conversation or stale team returns safe clarification.
-Literal identity and period checks and the existing preflight checks are
-consistency/safety checks, not an intent classifier. A typed but semantically
+Literal identity checks are validation only; previous preflight and
+literal period wording checks were removed by the LangChain refactor. A typed but semantically
 incorrect model choice remains possible; the evidence shows what was read.
 
 The admin and public demo service-boundary tests use simulated planner choices,
@@ -354,9 +350,9 @@ Selecting a rank binds its verified row to the next turn, while an all-team or
 multi-result list has no singular referent. For an unambiguous contextual
 question the model may return the current_team symbol or the exact alias of the
 verified selected team; other aliases still require an explicit authorized name
-or ID. The server preserves the prior anchor for a related rank or same-team
-metric when the planner omits the period or repeats its concrete label. Explicit
-new time windows and fresh=true retain their existing behavior. The planner can
+or ID. The server now preserves the prior anchor when the model selects same_period.
+Explicit period labels start a new window; same_period with fresh=true refreshes
+the previous window label. The planner can
 still misunderstand a question; the server does not invent a team to compensate.
 Ordinary turns still go through the gateway. Recognized 429 codes distinguish
 rate, INR and token budget exhaustion; unknown codes use the existing generic
@@ -371,3 +367,11 @@ mixed ranking arguments and sanitized 429 classification. Gateway calls in the
 tests are mocked, so this does not prove provider paraphrase accuracy. No paid
 calls or production changes were made. Rebuild the sidecar and repeat the
 dialogue with the actual configured model before submission.
+
+
+### Current LangChain refactor
+
+See the [refactor report](../docs/reports/CONVERSATIONAL_AGENTS_REPORT.md)
+for the shared gateway adapter, real-store regression results and live
+walkthrough. Historical test results in this document refer to those earlier
+implementations, not live verification of this refactor.

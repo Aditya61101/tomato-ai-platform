@@ -144,7 +144,7 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 
 ## Refund reference service
 
-A dedicated FastAPI process serves one gateway team. The service receives a team key and uses the gateway for provider access. It supports two legacy synthetic customers and opt-in temporary customer identities with isolated copies of the persona's orders. A request selects one owned order. A bounded loop calls the gateway, executes argument-free tools locally and replays tool-call metadata. Each turn returns the server-issued gateway request IDs for administrator trace lookup. Model prose is discarded to keep customer-facing claims grounded in persisted state.
+A dedicated FastAPI process serves one gateway team. The service receives a team key and uses the gateway for provider access. It supports two legacy synthetic customers and opt-in temporary customer identities with isolated copies of the persona's orders. A request selects one owned order. A LangChain `create_agent` instance uses the shared asynchronous Tomato chat-model adapter and one direct-return tool per semantic turn. Each model call goes to the existing gateway, not an upstream provider SDK. Each turn returns the server-issued gateway request IDs for administrator trace lookup. Model prose is discarded to keep customer-facing claims grounded in persisted state.
 
 The PostgreSQL refund_orders row holds one synthetic item, evidence, report time, quote, resolution reference and state. One reference serves as either a mock ticket or an offer that becomes a receipt. This deliberately limits the demo to one missing-item claim per order. Row locks serialize writes. The model cannot confirm, select another customer, or set a price. No database transaction spans a gateway call. The mock ledger has no external payment side effects or human ticket delivery.
 
@@ -152,4 +152,38 @@ The PostgreSQL refund_orders row holds one synthetic item, evidence, report time
 
 Each owned order carries one resumable conversation UUID, expiry, up to six recent intent/action/outcome summaries, and a separate short-lived turn lease. A short locked transaction claims a 105-second lease before the 90-second chat loop. Another transaction verifies the lease, rechecks policy and commits the tool action and history together. Failed turns release only their own lease. A crashed process leaves a reclaimable lease. Explicit confirmation or decline invalidates an in-flight turn so a late model result cannot undo the decision.
 
-The model selects read tools and, for claims only, eligible actions after prerequisite reads. For ambiguous follow-ups it can select a bounded response intent. The server renders text using current order data. No arbitrary model prose, raw transcript, tool arguments, provider metadata or customer credentials are stored in conversation history. This sacrifices verbatim recall. Expiry stops reuse and the next successful new conversation overwrites old summaries. There is no background deletion job.
+The model sees the server-loaded selected order, policy, and recent typed state summaries. It selects one read, eligible claim action, or bounded local response; no regex or phrase intent routing precedes that model call. A generic or ambiguous missing-item complaint should select clarification, not a claim. The action handler uses the trusted order and eligibility snapshot and the final locked transaction rechecks both before writing. Explicit foreign order identifiers are rejected independently of language intent. The six existing tool names remain; a seventh internal `respond` tool handles clarification and refusals. The server renders text using current order data. No arbitrary model prose, raw transcript, tool arguments, provider metadata or customer credentials are stored in conversation history. This sacrifices verbatim recall. Expiry stops reuse and the next successful new conversation overwrites old summaries. There is no background deletion job.
+
+
+## Shared conversational model boundary
+
+Both the refund service and Platform Copilot use LangChain's async
+`create_agent` with direct-return tools. The shared
+`platform_mcp/gateway_model.py` adapter sends OpenAI-compatible requests
+through each application's existing authenticated HTTPX gateway client.
+The model receives bounded semantic context, allowed tool definitions and
+the user message; it never receives provider credentials, administrator tokens
+or mutable database/Redis access. The adapter disables model caching and external
+LangSmith tracing for these turns, requires exactly one declared tool call,
+validates JSON and schema before tool execution, rejects duplicate keys and
+retains sanitized gateway request IDs. An adapter-level continuation test
+ensures opaque signed tool metadata can be replayed intact; current agents
+do not need a second completion. No retry or summary model call is added.
+
+Copilot discovers the existing five read-only MCP tools, exposes them plus
+local context recall/clarification as LangChain tools, binds the chosen team
+alias or current reference against the authorized directory, and validates
+the original MCP schema before a read. The model selects a period or
+`same_period`; the server resolves the verified time anchor, not a date guessed
+by the model. Local formatting renders authoritative metrics, rankings, budget,
+provider and trace facts. The existing Redis six-selection memory, expiry,
+scope, lease and clear behavior are unchanged. A multi-team list does not
+establish a singular referent.
+
+Intent is probabilistic, while authorization, accounting, ownership, amount,
+eligibility, idempotency and separate customer confirmation stay deterministic.
+A valid but semantically mistaken tool selection is possible; strict arguments
+do not prove semantic correctness. Refusals and clarification also normally
+consume one gateway completion. The trade-off is bounded natural-language
+flexibility instead of brittle English string matching or a second classifier.
+See [conversational agent refactor](docs/reports/CONVERSATIONAL_AGENTS_REPORT.md).

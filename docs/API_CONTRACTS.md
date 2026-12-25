@@ -144,13 +144,13 @@ Use a customer bearer on each /refund request. No administrator or gateway key b
 - POST /refund/confirm takes order_id and reference (the pending UUID). Require a separate explicit UI action displaying amount_paise divided by 100. A repeated successful confirmation returns the existing receipt. Stale, invalid or expired references return 409.
 - GET /readyz probes database access. It does not validate provider credentials.
 
-Orders include order_id, item, amount_paise, reported_at, delivered_at, state, reference, expires_at and eligibility. Only pending orders can be confirmed. Escalated references identify simulated support tickets. Chat tools are get_order, get_refund_policy, check_refund_eligibility, get_refund_status, issue_refund and escalate_to_human. No tool accepts customer-supplied parameters.
+Orders include order_id, item, amount_paise, reported_at, delivered_at, state, reference, expires_at, eligibility and additive eligibility_reason (a server-derived policy reason, not a model judgment). Only pending orders can be confirmed. Escalated references identify simulated support tickets. Chat tools are get_order, get_refund_policy, check_refund_eligibility, get_refund_status, issue_refund and escalate_to_human. The six order tools accept no arguments. The internal LangChain respond tool accepts only a closed reason enum for non-mutating replies; no model tool accepts an identity, price, reference or approval flag.
 
 ### Refund conversations and decisions (migration 0009)
 
 POST /refund/chat accepts an optional conversation_id UUID. Omit it to resume the current conversation for this authenticated order or start one if none is active. Pass the returned ID on follow-ups. A mismatched customer, order or conversation returns 404. An explicitly expired conversation returns 410. Omit its ID on the next turn to restart. Concurrent or superseded turns return 409. Re-read the order before retrying. The default idle lifetime is 1,800 seconds (REFUND_CONVERSATION_TTL_SECONDS, range 120–86,400).
 
-Success retains message, order, tools and request_ids. Additional fields include conversation_id, gateway_request_ids (same ordered IDs), resolution (status, amount_paise, reference, expires_at) and tool_events. Each event contains name, status and latency_ms. Read latency measures local projection from the loaded order. Action latency includes the final database transaction. Neither includes model latency. Use gateway traces for model timings. A failed turn may include partial tool_events and request IDs.
+Success retains message, order, tools and request_ids. Additional fields include conversation_id, gateway_request_ids (same ordered IDs), resolution (status, amount_paise, reference, expires_at) and tool_events. Each event contains name, status and latency_ms. Read latency measures local projection from the loaded order. Action latency includes the final database transaction. Neither includes model latency. Use gateway traces for model timings. A failed turn may include partial tool_events and request IDs. Each normal chat turn selects one validated tool through the existing gateway; explicit foreign-order identifiers are rejected before the model. Generic missing-item complaints and ambiguous delivery status should prompt clarification. No textual reply can confirm or decline a quote.
 
 POST /refund/decline accepts the same authenticated order_id and reference as /refund/confirm. Display separate Confirm and Decline controls only on pending offers. Chat text alone never commits either decision. Both endpoints return the order directly. Repeating the same decision on the current reference is idempotent. The opposite decision, an expired offer or a superseded reference returns 409. A new claim after decline or expiry can produce a different offer. A chat session expiring does not cancel or extend a quote.
 
@@ -167,3 +167,18 @@ The service stores a 32-character digest of a random 256-bit token in the existi
 This endpoint grants access to a shared paid gateway team. Set restrictive team budgets and key RPM, rate-limit issuance at public ingress and keep /admin protected. Session isolation covers orders, conversations and decisions. Shared team spend and capacity can affect other visitors.
 
 Verification used isolated PostgreSQL 16.2 with the refund table created from ORM metadata. Eight refund tests passed including concurrent same-persona creation, foreign conversation and confirmation rejection, legacy order preservation, expiry, cleanup and disabled issuance. A Chromium smoke test through Vite and Uvicorn verified a refund followed by a fresh open order at 390 and 1440 pixels with a simulated gateway. The full platform suite and paid providers were outside this run.
+
+
+### Conversational agent execution
+
+The customer and Copilot chat HTTP routes and the external MCP tool names
+are unchanged. Both services run a one-completion LangChain direct-return
+agent using the authenticated gateway. Model-selected response reasons and
+scope are not authorization. Gemini opaque tool-call metadata remains
+supported by the shared adapter. Model outputs are schema-validated before
+dispatch; missing/multiple tools, duplicate keys and extra arguments fail
+closed, with sanitized errors and the gateway request ID where available.
+Local replies, including refusals and recall, normally consume one gateway
+request. No model summary, additional intent classifier or auto-retry is used.
+The existing tenant/customer isolation, budgets, RPM, trace publication,
+confirmation/decline and scoped demo limit remain in effect.

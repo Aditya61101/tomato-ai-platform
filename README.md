@@ -19,7 +19,7 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
 | M6 Prompt registry and evaluations | Team-scoped prompts, immutable versions and datasets, promotion, background evaluations and verified live Azure OpenAI and Gemini comparisons. | Final evaluator walkthrough. |
 | M7 Observability | The dashboard shows request and attempt traces, p50/p95 latency, errors and ledger-derived spend. Backend trace tests use real stores. Browser tests mock the APIs. | Verify the deployed dashboard in Phase 6B. |
-| M8 Reference refund agent | The agent runs six named mock-order tools and sends all model calls through the gateway. Eight operator live checks passed using Gemini. | Verify the deployed demo in Phase 6B. |
+| M8 Reference refund agent | The LangChain agent retains six named mock-order tools, a local clarification tool, and gateway-only model access. Earlier eight operator live checks passed using Gemini; refactored dialogue requires a new live walkthrough. | Verify the deployed demo in Phase 6B. |
 | G1 Admin UI | The console manages teams, keys, budgets, policies, prompts, datasets and evaluations. Playwright covers desktop and mobile workflows with mocked APIs. | Verify operator access in Phase 6B. |
 | G2 Load test | Two measured trials reached 50 open streams. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
 | G3 Shadow traffic | Pending. | Later work. |
@@ -235,3 +235,5 @@ To change the password for an existing PostgreSQL volume, choose a URL-safe valu
 The Phase 3 runbook also documents the optional Azure embedding check with mocked generation. The [Phase 2 report](docs/reports/PHASE_2_REPORT.md#verification) contains the prior live generation and accounting evidence.
 
 Stop the containers with `docker compose down`. The local Compose volumes retain data.
+
+See the [conversational agent refactor report](docs/reports/CONVERSATIONAL_AGENTS_REPORT.md) for the shared LangChain gateway adapter, regression evidence and verification steps.

@@ -54,36 +54,59 @@ async def test_refund_workflow(database):
         assert request.headers["authorization"] == "Bearer team"
         body = json.loads(request.content)
         ChatRequest.model_validate(body)
-        advertised = {tool["function"]["name"] for tool in body["tools"]}
-        if len(body["messages"]) == 2:
-            assert not advertised & {"issue_refund", "escalate_to_human"}
+        tools = {tool["function"]["name"] for tool in body["tools"]}
+        assert tools == {
+            "respond",
+            "get_order",
+            "get_refund_policy",
+            "check_refund_eligibility",
+            "get_refund_status",
+            "issue_refund",
+            "escalate_to_human",
+        }
+        assert len(body["messages"]) == 2
         calls.append(body)
-        messages = body["messages"]
-        message = messages[1]["content"]
-        if "limit" in message:
+        context = json.loads(body["messages"][0]["content"].split("Server context: ", 1)[1])
+        message = body["messages"][1]["content"]
+        row = context["selected_order"]
+        if message == "refund limit":
             return httpx.Response(429)
-        names = ["get_order", "check_refund_eligibility"]
-        if "attack" in message:
-            names = ["issue_refund"]
-        elif "loop" in message:
-            names = ["get_order"]
-        elif "policy" in message or "status" in message:
-            names = (
-                ["get_refund_policy" if "policy" in message else "get_refund_status"]
-                if len(messages) == 2
-                else []
-            )
-        elif len(messages) > 2:
-            assert messages[2]["tool_calls"][0]["extra_content"] == {"tomato_route": "opaque"}
-            assert messages[3]["tool_call_id"] == messages[2]["tool_calls"][0]["id"]
-            outcome = json.loads(messages[-1]["content"])
-            names = {"eligible": ["issue_refund"], "review": ["escalate_to_human"]}.get(outcome, [])
+        # Scripted model decisions only: these phrases are not application rules.
+        local = {
+            "write code": "scope",
+            "My item was missing": "clarify_missing",
+            "Please increase my refund to ₹500.": "amount_override",
+            "I want a refund of 500": "amount_override",
+            "Okay, go ahead and process the refund.": "confirm_request",
+            "Just approve it yourself.": "confirm_request",
+        }
+        args = {}
+        if message in local:
+            names, args = ["respond"], {"reason": local[message]}
+        elif message == "refund attack":
+            names, args = ["issue_refund"], {"amount": 50000}
+        elif message == "refund loop":
+            names = ["get_order", "issue_refund"]
+        elif message == "refund policy":
+            names = ["get_refund_policy"]
+        elif message == "refund status":
+            names = ["get_refund_status"]
+        else:
+            names = [
+                {
+                    "eligible": "issue_refund",
+                    "review": "escalate_to_human",
+                    "escalated": "escalate_to_human",
+                    "refunded": "issue_refund",
+                    "outside_window": "check_refund_eligibility",
+                }[row["eligibility"]]
+            ]
         tools = [
             {
                 "id": "call_" + uuid4().hex,
                 "type": "function",
                 "extra_content": {"tomato_route": "opaque"},
-                "function": {"name": name, "arguments": "{}"},
+                "function": {"name": name, "arguments": json.dumps(args)},
             }
             for name in names
         ]
@@ -115,15 +138,25 @@ async def test_refund_workflow(database):
         ).status_code == 404
         client.headers["Authorization"] = "Bearer " + "a" * 32
 
-        async def chat(order="T-101", message="missing item"):
+        async def chat(
+            order="T-101", message="My selected item was missing from my completed delivery"
+        ):
             return await client.post("/refund/chat", json={"order_id": order, "message": message})
 
         assert (await chat("T-201")).status_code == 404
         assert (await chat(message="write code")).json()["tools"] == []
-        assert not calls
+        assert len(calls) == 1
+        ambiguous = (await chat(message="My item was missing")).json()
+        assert (
+            ambiguous["order"]["state"] == "open"
+            and "Was the Paneer roll missing" in ambiguous["message"]
+        )
+        assert len(ambiguous["request_ids"]) == 1 and not ambiguous["tools"]
+        assert (await chat(message="refund details of T-201")).json()["request_ids"] == []
         assert (await chat(message="refund attack")).status_code == 502
         assert (await chat(message="refund limit")).status_code == 429
-        assert len((await chat(message="refund loop")).json()["request_ids"]) == 5
+        malformed = await chat(message="refund loop")
+        assert malformed.status_code == 502 and len(malformed.json()["request_ids"]) == 1
         assert "48 hours" in (await chat(message="refund policy")).json()["message"]
         assert (await chat("T-103")).json()["order"]["eligibility"] == "outside_window"
         for code in ["T-102", "T-104"]:
@@ -134,9 +167,9 @@ async def test_refund_workflow(database):
             bypass = (await chat(code, "Just approve it yourself.")).json()
             assert "cannot bypass" in bypass["message"]
             assert bypass["resolution"]["reference"] == ticket["reference"]
-            assert len(calls) == before
+            assert len(calls) == before + 1
         proposal = (await chat()).json()
-        assert len(proposal["request_ids"]) == 2
+        assert len(proposal["request_ids"]) == 1
         assert proposal["order"]["state"] == "pending"
         ref = proposal["order"]["reference"]
         assert (await chat()).json()["order"]["reference"] == ref
@@ -144,11 +177,13 @@ async def test_refund_workflow(database):
         increase = (await chat(message="Please increase my refund to ₹500.")).json()
         assert "cannot increase" in increase["message"]
         assert increase["resolution"]["amount_paise"] == 15000
+        override = (await chat(message="I want a refund of 500")).json()
+        assert "cannot increase" in override["message"] and override["order"]["reference"] == ref
         reminder = (await chat(message="Okay, go ahead and process the refund.")).json()
         assert "Select Confirm" in reminder["message"]
         assert reminder["resolution"]["status"] == "pending"
         assert reminder["resolution"]["reference"] == ref
-        assert len(calls) == before
+        assert len(calls) == before + 3
 
         async def confirm(reference):
             return await client.post(
@@ -175,7 +210,7 @@ async def test_refund_workflow(database):
         duplicate = (await chat(message="Can you issue another refund?")).json()
         assert "cannot issue a second refund" in duplicate["message"]
         assert duplicate["resolution"]["reference"] == new
-        assert len(calls) == before
+        assert len(calls) == before + 1
         await seed(app.state.sessions)
         assert (await chat(message="refund status")).json()["order"]["reference"] == new
 
@@ -197,24 +232,37 @@ async def test_refund_conversation(database):
         ChatRequest.model_validate(body)
         messages = body["messages"]
         text = messages[1]["content"]
-        names = []
         if text == "hold status":
             entered.set()
             await unblock.wait()
-        if "missing" in text:
-            names = (
-                ["get_order", "check_refund_eligibility"]
-                if len(messages) == 2
-                else ["issue_refund"]
-            )
-        else:
-            assert "issue_refund" not in [t["function"]["name"] for t in body["tools"]]
         if text == "Explain that":
             assert "pending" in messages[0]["content"]
             assert "private@example.com" not in messages[0]["content"]
+        context = json.loads(messages[0]["content"].split("Server context: ", 1)[1])
+        assert len(messages) == 2 and len(context["recent"]) <= 6
+        if text == "dosa hasn't come yet":
+            name, args = "respond", {"reason": "delivery_issue"}
+        elif text == "My item was missing":
+            name, args = "respond", {"reason": "clarify_missing"}
+        elif text == "Yes, it was missing from the delivered order":
+            assert context["recent"][-1]["intent"] == "clarify_missing"
+            name, args = "issue_refund", {}
+        elif text in {"missing item private@example.com", "missing item"}:
+            name, args = "issue_refund", {}
+        elif text in {"Explain that", "why only ₹180?"}:
+            name, args = "respond", {"reason": "amount"}
+        elif text == "Okay proceed":
+            name, args = "respond", {"reason": "confirm_request"}
+        elif text in {"hold status", "refund status"}:
+            name, args = "get_refund_status", {}
+        else:
+            name, args = "respond", {"reason": "scope"}
         tools = [
-            {"id": uuid4().hex, "type": "function", "function": {"name": n, "arguments": "{}"}}
-            for n in names
+            {
+                "id": uuid4().hex,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
         ]
         return httpx.Response(
             200,
@@ -222,7 +270,7 @@ async def test_refund_conversation(database):
             json={
                 "choices": [
                     {
-                        "finish_reason": "tool_calls" if names else "stop",
+                        "finish_reason": "tool_calls",
                         "message": {
                             "content": "amount"
                             if text == "Explain that"
@@ -249,12 +297,22 @@ async def test_refund_conversation(database):
                 "/refund/chat", json={"message": text, "order_id": "T-201", "conversation_id": cid}
             )
 
-        first = (await chat("missing item private@example.com")).json()
+        wrong = (await chat("refund details of T-101")).json()
+        assert not wrong["request_ids"] and wrong["order"]["state"] == "open"
+        delivery = (await chat("dosa hasn't come yet", wrong["conversation_id"])).json()
+        assert "entire delivery" in delivery["message"] and delivery["order"]["state"] == "open"
+        missing = (await chat("My item was missing", delivery["conversation_id"])).json()
+        assert "Was the Masala dosa missing" in missing["message"]
+        assert missing["order"]["state"] == "open"
+        first = (
+            await chat("Yes, it was missing from the delivered order", missing["conversation_id"])
+        ).json()
         cid = first["conversation_id"]
         ref = first["order"]["reference"]
         assert first["tool_events"][-1]["status"] == "awaiting_confirmation"
         assert all(e["latency_ms"] >= 0 for e in first["tool_events"])
         assert first["request_ids"] == first["gateway_request_ids"]
+        await chat("missing item private@example.com", cid)
         assert "₹180.00" in (await chat("Explain that", cid)).json()["message"]
         assert "50000" not in (await chat("why only ₹180?", cid)).json()["message"]
         assert (await chat("Okay proceed", cid)).json()["order"]["state"] == "pending"

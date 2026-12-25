@@ -57,6 +57,21 @@ def decision(row, now):
     return "eligible"
 
 
+def eligibility_reason(row, now):
+    outcome = decision(row, now)
+    if outcome == "outside_window":
+        return "outside_window"
+    if outcome != "review" and row.state != "escalated":
+        return outcome
+    if row.reported_at < row.delivered_at or row.reported_at > now:
+        return "invalid_report_time"
+    if row.amount > 100000:
+        return "above_limit"
+    if not row.verified:
+        return "unverified"
+    return "review"
+
+
 def view(row, now):
     state = row.state
     if state == "pending" and (
@@ -77,6 +92,7 @@ def view(row, now):
         else None,
         expires_at=row.expires_at.isoformat() if state == "pending" else None,
         eligibility=decision(row, now),
+        eligibility_reason=eligibility_reason(row, now),
     )
 
 

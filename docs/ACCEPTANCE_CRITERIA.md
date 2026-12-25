@@ -155,3 +155,21 @@ reuse, explicit refresh, conflicting scopes/arguments, and separately sanitized
 rate/INR/token quota failures. The existing real Redis CI checks still apply.
 No gateway, deployment, database migration or provider quota changes were
 needed. Live planner and provider behavior must still be verified.
+
+
+## Conversational agents (LangChain refactor)
+
+- Both chat services use the shared async gateway adapter and LangChain
+  direct-return tools. They make one gateway completion for normal chat turns,
+  with no separate classifier, phrase/regex intent dispatch or summary call.
+- Mocked provider outputs exercise paraphrased refund and Copilot conversations,
+  clarification, scope refusal, context recall and clearing, ranked selection,
+  exact period anchoring, malformed tool calls, and trace ID retention.
+- The server, not the model, enforces order/customer isolation, eligibility,
+  recorded price, locked offer creation, reference fencing and explicit
+  confirmation. Copilot still has only read-only MCP access filtered by the
+  existing authenticated/demo scope.
+- Gateway, ledger, cache, schema repair, guardrails and streaming contracts
+  remain unchanged. See the [refactor verification report](reports/CONVERSATIONAL_AGENTS_REPORT.md)
+  for actual local test counts. Semantic accuracy on live providers is a
+  separate operator acceptance step; mocked tool choices cannot establish it.

@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.121,<1",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
+    "langchain==1.7.1",
     "pgvector>=0.4,<1",
     "pydantic>=2.11,<3",
     "pydantic-settings>=2.9,<3",
