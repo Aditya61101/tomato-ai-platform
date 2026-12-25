@@ -75,7 +75,7 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
       <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2 min-w-0">
         {fields.map(([key, f]) => <label key={key}>{title(key)}
           {key === "team_id" ? <select name={key} required={tool.inputSchema.required?.includes(key)} defaultValue="">
-            <option disabled={tool.inputSchema.required?.includes(key)} value="">{tool.inputSchema.required?.includes(key) ? "Choose a team" : api.demo ? "Demo team" : "All teams"}</option>
+            <option disabled={tool.inputSchema.required?.includes(key)} value="">{tool.inputSchema.required?.includes(key) ? "Choose a team" : api.demo ? "All demo teams" : "All teams"}</option>
             {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select> : f.enum ? <select name={key} defaultValue={f.default}>
             {f.enum.map(v => <option key={v} value={v}>{title(v)}</option>)}
@@ -106,7 +106,7 @@ export function Explorer({ teams }: { teams: Team[] }) {
   return <>
     <div role="status" className="flex items-center gap-2 text-sm">
       <Cable size={17} />{q.isError ? "MCP unavailable. Refresh to retry." :
-        q.isFetching ? "Discovering tools…" : "Connected · " + tools.length + " read-only tools · " + (demo ? "Demo team" : "Platform-wide")}
+        q.isFetching ? "Discovering tools…" : "Connected · " + tools.length + " read-only tools · " + (demo ? "All demo teams" : "Platform-wide")}
     </div>
     {!q.isError && selected && <div className="grid gap-5 lg:grid-cols-[minmax(220px,1fr)_2fr] items-start">
       <section className="panel grid gap-2">

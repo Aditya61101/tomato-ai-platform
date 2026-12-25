@@ -23,7 +23,7 @@ for (const width of [390, 1440]) {
       }
       expect(req.method()).toBe("GET");
       const fixtures: Record<string,unknown> = {
-        teams: [team],
+        teams: [team, {...team,id:"two",name:"Support"}],
         metrics: {requests: 0, teams: [], providers: [], hits: 0, errors: 0},
         "mcp/explorer": [],
         "teams/demo/prompts": {items: [{id:"p", name:"Classifier", identifier:"demo"}]},
@@ -33,11 +33,17 @@ for (const width of [390, 1440]) {
     const click = (name:string) => page.getByRole("button",{name,exact:true}).click();
     await page.goto("/");
     await click("Explore live demo");
-    await expect(page.getByText(/Read-only demo · Refund Intelligence/)).toBeVisible();
+    await expect(page.getByText(/Read-only demo · All demo teams/)).toBeVisible();
     const navigate = async (name:string) => {
       if (width < 1024) await click("Menu");
       await click(name);
     };
+    const scope = page.getByLabel("Team scope");
+    await expect(scope).toHaveValue("");
+    await expect(scope.locator("option")).toHaveCount(3);
+    await scope.selectOption("two");
+    await expect(page.getByText(/Read-only demo · Support/)).toBeVisible();
+    await scope.selectOption("demo");
     await navigate("Prompts");
     await click("View");
     await expect(page.getByText("Publish immutable revision")).toHaveCount(0);
@@ -45,7 +51,7 @@ for (const width of [390, 1440]) {
     await navigate("Evaluations");
     await expect(page.getByText("New comparison")).toHaveCount(0);
     await navigate("Platform Copilot");
-    await expect(page.getByText(/Demo team · Read-only/)).toBeVisible();
+    await expect(page.getByText(/All demo teams · Read-only/)).toBeVisible();
     expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
     if (width < 1024) await click("Menu");
     await click("Sign out");

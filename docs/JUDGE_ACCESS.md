@@ -6,27 +6,62 @@ Open the console at the HTTPS site root and select **Explore live demo**. Anyone
 the link can start this viewer session when enabled. No shared password is published.
 This is public demo access and does not verify a judge's identity.
 
-- Overview and Traces cover the last 30 days of the one published team. Inspect a
+- Overview and Traces cover the last 30 days across all active published teams by default. Inspect a
   request for provider attempts and charges. Empty windows show real empty data.
 - Open Prompts or Datasets, choose View and expand a version. Under Evaluations,
   select Compare and inspect individual traces. New runs and changes require an operator.
-- MCP Explorer runs the five read-only tools. Rankings contain at most one team.
-  Copilot can compare providers or answer follow-ups within that scope. Its own
+- MCP Explorer runs the five read-only tools. Rankings include only visible teams with positive confirmed spend.
+  Copilot can compare providers or answer follow-ups within that scope. Try “Which team spent the most in the last seven days?”, then “Which team spent the second most?” and “How much budget does that team have remaining?” Its own
   gateway calls are billed to a separate team. Tool periods are independent of the dashboard.
 - Refund agent opens a separate customer session at /refund. Synthetic orders and
-  their traces belong to the refund team. A viewer of a different team cannot see those traces.
+  their traces belong to the refund team. Those traces are visible only if the refund team is published.
 - Sign out to revoke the viewer token. Reload drops the in-memory credential.
   An abandoned session expires after 30 minutes. In-flight work can still finish.
 
+## Multi-team configuration
+
+Use actual team UUIDs from the target database. The following example uses placeholders.
+
+~~~dotenv
+ADMIN_DEMO_TEAM_IDS='["<evaluation-team-uuid>","<support-team-uuid>","<refund-team-uuid>"]'
+~~~
+
+The plural setting accepts a JSON array of up to 50 UUIDs. Duplicates collapse.
+An explicit empty array disables the demo even with a legacy ID. An absent or blank
+plural value falls back to ADMIN_DEMO_TEAM_ID. Invalid configuration stops sidecar startup.
+Changing the set invalidates the current session scope. Inactive teams are excluded.
+Do not publish evaluator-created teams or operator test data.
+
+Choose **All demo teams** or a single team on Overview and Traces. Select one team for
+prompts, datasets or evaluations. Explorer and Copilot use the entire approved directory
+independently of the dashboard filter. Choose a team in the tool or name it in chat.
+
+Rebuild the control service before the sidecar. The private admin metrics and trace
+routes accept repeated team_ids UUID parameters. SQL filters both traffic and billing
+before aggregation, percentile calculation and pagination. The bridge checks the
+applied_team_ids receipt and refuses unscoped responses from an old control service.
+Browser-supplied team_ids is rejected. No database migration is needed.
+
+For local development, from the repository root with the core stack already running:
+
+~~~powershell
+docker compose up -d --build --no-deps control
+docker compose --env-file .env -f platform_mcp/compose.yaml up -d --build --force-recreate
+docker exec -e VERIFY_DEMO_REDIS=1 -e COPILOT_REDIS_URL=redis://redis:6379/14 tomato-operations-platform-mcp-1 python verify_demo.py
+~~~
+
+Use an isolated test Redis database for verification. Reload Vite and start a new session.
+Compare the sum of individual team confirmed charges to the combined total in a quiet
+window. Verify a private team ID and a private trace ID both fail.
+
 ## Operator setup
 
-Only publish a dedicated team whose entire prompt history, dataset cases, evaluation
+Only publish dedicated synthetic teams whose entire prompt history, dataset cases, evaluation
 metadata and trace summaries are approved for public viewing. Future entries are also
 published. Never select a real customer team. A synthetic evaluation team with existing
 comparisons provides the most complete walkthrough. No production data is seeded automatically.
 
-1. In the root-only /etc/tomato/production.env set ADMIN_DEMO_TEAM_ID to that active
-   team's UUID. Leave it empty to disable access. Set MCP_HOST to the public IP without
+1. In the root-only /etc/tomato/production.env set ADMIN_DEMO_TEAM_IDS as explained below. Set MCP_HOST to the public IP without
    scheme or port. Fresh init-env files include MCP_TOKEN. On older installations
    generate an independent 32-byte hex secret if missing. Preserve the existing ADMIN_TOKEN.
 2. Follow the [normal release procedure](DEPLOYMENT.md) with a fresh immutable image tag.
@@ -52,7 +87,7 @@ sudo bash deploy/release.sh verify
 
 For local Vite use the [local sidecar setup](../platform_mcp/README.md) with the same
 team setting and a separate local Copilot team key. Recreate the sidecar after changes.
-To close public access clear ADMIN_DEMO_TEAM_ID and recreate the sidecar. Allow 30 minutes
+To close public access set ADMIN_DEMO_TEAM_IDS to [] and recreate the sidecar. Allow 30 minutes
 before re-enabling the same team if older sessions must expire. Rolling back the core
 stack does not roll back the sidecar.
 
@@ -92,5 +127,5 @@ npm test -- demo.spec.ts
 
 The mobile and desktop Playwright cases use mocked HTTP. For deployment acceptance
 repeat the walkthrough in incognito, confirm unauthenticated /admin/teams returns
-401, confirm the published team's comparison matches the operator view and verify
+401, confirm each published team's comparison matches the operator view and verify
 the chat charge appears only under the Copilot team. A live chat may incur charges.

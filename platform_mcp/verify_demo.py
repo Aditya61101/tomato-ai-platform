@@ -1,6 +1,7 @@
 """Exercise the public session, scoped MCP and admin boundary without provider traffic."""
 
 import asyncio
+import json
 import os
 from unittest.mock import patch
 from uuid import uuid4
@@ -43,6 +44,21 @@ class Sessions(Store):
 
 async def main():
     team, other = str(uuid4()), str(uuid4())
+    second, inactive = str(uuid4()), str(uuid4())
+    env = {"ADMIN_DEMO_TEAM_ID": other}
+    assert demo.configured_teams(env) == (other,)
+    env["ADMIN_DEMO_TEAM_IDS"] = "[]"
+    assert not demo.configured_teams(env)
+    for bad in ("null", "[1]", "{}", '["invalid"]'):
+        try:
+            demo.configured_teams({"ADMIN_DEMO_TEAM_IDS": bad})
+        except ValueError:
+            continue
+        raise AssertionError("Invalid allowlist accepted")
+    env["ADMIN_DEMO_TEAM_IDS"] = json.dumps([second, team, team, inactive])
+    allowed = demo.configured_teams(env)
+    assert set(allowed) == {team, second, inactive}
+    assert demo.session_prefix(allowed) != demo.session_prefix((team,))
     prefix = demo.PREFIX
     visits = []
 
@@ -55,27 +71,34 @@ async def main():
             return httpx.Response(
                 200,
                 json=[
+                    {"id": second, "name": "Support", "active": True},
+                    {"id": inactive, "name": "Hidden", "active": False},
                     {"id": other, "name": "Private", "active": True},
                     {"id": team, "name": "Demo", "active": True, "secret": "hidden"},
                 ],
             )
         if path.startswith("/admin/teams/" + team + "/"):
             return httpx.Response(200, json={"items": [], "next_offset": None})
-        assert req.url.params["team_id"] == team
+        ids = req.url.params.get_list("team_ids")
+        assert ids and set(ids) <= {team, second}
         if path.startswith("/admin/traces/"):
-            return httpx.Response(200, json={"team_id": other, "secret": "hidden"})
+            return httpx.Response(
+                200, json={"applied_team_ids": ids, "team_id": other, "secret": "hidden"}
+            )
         assert path == "/admin/metrics"
-        return httpx.Response(
-            200,
-            json={
-                "teams": [{"team_id": team, "confirmed_inr": "1"}],
-                "next_offset": None,
-                "requests": 5,
-                "providers": [],
-            },
-        )
+        amounts = {other: 900, team: 3, second: 2}
+        data = {
+            "teams": [{"team_id": tid, "confirmed_inr": str(amounts[tid])} for tid in ids],
+            "confirmed_inr": str(sum(amounts[tid] for tid in ids)),
+            "next_offset": None,
+            "requests": 5,
+            "providers": [],
+        }
+        if req.url.params.get("offset") != "99":
+            data["applied_team_ids"] = ids
+        return httpx.Response(200, json=data)
 
-    app = build(TOKEN, ADMIN, "localhost", httpx.MockTransport(control), demo_team=team)
+    app = build(TOKEN, ADMIN, "localhost", httpx.MockTransport(control), demo_team=allowed)
     disabled = build(TOKEN, ADMIN, "localhost", httpx.MockTransport(control))
     async with (
         disabled.router.lifespan_context(disabled),
@@ -88,7 +111,7 @@ async def main():
     histories = []
 
     async def respond(session, tools, client, question, history, directory, ids):
-        assert directory == [{"id": team, "name": "Demo"}]
+        assert {t["id"] for t in directory} == {team, second}
         histories.append(history)
         result = await session.call_tool("get_team_spend", {"team_id": other})
         assert result.isError
@@ -123,7 +146,8 @@ async def main():
             assert (await c.get("/admin/mcp/explorer")).status_code == 401
             assert (await c.post("/mcp")).status_code == 401
             assert (await c.get(prefix + "teams")).json() == [
-                {"id": team, "name": "Demo", "active": True}
+                {"id": second, "name": "Support", "active": True},
+                {"id": team, "name": "Demo", "active": True},
             ]
             for path in [
                 f"teams/{other}/prompts",
@@ -135,6 +159,13 @@ async def main():
             for method in ["POST", "PATCH", "DELETE", "PUT"]:
                 assert (await c.request(method, prefix + "teams")).status_code == 403
             assert visits == ["/admin/teams"]
+            assert (await c.get(prefix + "metrics?team_ids=" + other)).status_code == 400
+            assert (await c.get(prefix + "metrics?offset=99")).status_code == 404
+            assert (await c.get(prefix + "metrics")).json()["confirmed_inr"] == "5"
+            assert (await c.get(prefix + "metrics?team_id=" + second)).json()[
+                "confirmed_inr"
+            ] == "2"
+            assert (await c.get(prefix + "metrics?team_id=" + inactive)).status_code == 404
             for path in [
                 "prompts",
                 "datasets",
@@ -153,7 +184,7 @@ async def main():
                 return await c.post(explorer, json={"name": name, "arguments": args})
 
             result = await run("rank_teams_by_spend")
-            assert result.json()["teams"][0]["team_name"] == "Demo"
+            assert [r["team_name"] for r in result.json()["teams"]] == ["Demo", "Support"]
             assert (await run("get_platform_metrics", team_id=other)).status_code == 422
             assert (await run("get_request_trace", request_id="a" * 32)).status_code == 422
             body = {"message": "Which team spent the most?", "conversation_id": str(uuid4())}
@@ -172,7 +203,7 @@ async def main():
             c.headers["authorization"] = "Bearer " + first
             if live:
                 async with demo.memory_store() as db:
-                    key = "tomato:judge:v1:" + team + ":" + demo.digest(first)
+                    key = demo.session_prefix(allowed) + demo.digest(first)
                     assert 0 < await db.ttl(key) <= 1800
                     await db.expire(key, 0)
             else:

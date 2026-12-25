@@ -1,6 +1,7 @@
-"""Public, temporary access to one explicitly published synthetic team's data."""
+"""Public, temporary access to explicitly published synthetic teams’ data."""
 
 import hashlib
+import json
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -39,32 +40,63 @@ def publish(row, fields):
     return {k: row[k] for k in fields.split() if k in row}
 
 
-def scoped_reader(fetch, team):
+def configured_teams(env):
+    raw = env.get("ADMIN_DEMO_TEAM_IDS", "").strip()
+    legacy = env.get("ADMIN_DEMO_TEAM_ID", "").strip()
+    values = json.loads(raw) if raw else ([legacy] if legacy else [])
+    if (
+        not isinstance(values, list)
+        or len(values) > 50
+        or not all(isinstance(v, str) for v in values)
+    ):
+        raise ValueError("Expected at most 50 demo team UUIDs")
+    return tuple(sorted({str(UUID(v)) for v in values}))
+
+
+def session_prefix(teams):
+    return "tomato:judge:v2:" + digest(",".join(sorted(teams))) + ":"
+
+
+def scoped_reader(fetch, teams):
     """Enforce scope for direct views, MCP calls and model-selected arguments."""
-    team = str(UUID(team))
 
     async def read(path, **params):
-        if params.get("team_id", team) != team:
+        selected = params.pop("team_id", None)
+        if "team_ids" in params or (selected is not None and selected not in teams):
             raise ValueError("Unknown team")
+        match = RESOURCE.fullmatch(path)
+        if match and (match[1] not in teams or (selected and match[1] != selected)):
+            raise ValueError("Unknown resource")
+        if (
+            not match
+            and path not in ("metrics", "traces", "teams")
+            and not (path.startswith("traces/") and TRACE.fullmatch(path[7:]))
+        ):
+            raise ValueError("Unknown resource")
+        directory = [
+            publish(t, "id name active budget_tokens budget_inr default_routing_policy")
+            for t in await fetch("teams")
+            if t["id"] in teams and t["active"]
+        ]
+        allowed = sorted(t["id"] for t in directory)
+        if not allowed or (selected and selected not in allowed):
+            raise ValueError("No visible team")
         if path == "teams":
-            rows = await fetch(path)
-            return [
-                publish(t, "id name active budget_tokens budget_inr default_routing_policy")
-                for t in rows
-                if t["id"] == team and t["active"]
-            ]
+            return directory
+        ids = [selected] if selected else allowed
         if path in ("metrics", "traces") or (
             path.startswith("traces/") and TRACE.fullmatch(path[7:])
         ):
-            params["team_id"] = team
-            data = await fetch(path, **params)
+            data = await fetch(path, team_ids=ids, **params)
+            if data.get("applied_team_ids") != ids:
+                raise ValueError("Missing control-plane scope receipt")
             if path == "metrics":
                 rows = data["teams"]
             elif path == "traces":
                 rows = data["items"]
             else:
                 rows = [data]
-            if any(row["team_id"] != team for row in rows):
+            if any(row["team_id"] not in ids for row in rows):
                 raise ValueError("Unexpected scope")
             if path == "metrics":
                 money = (
@@ -102,11 +134,10 @@ def scoped_reader(fetch, team):
             if path == "traces":
                 return {"items": public, "next_offset": data["next_offset"]}
             return public[0]
-        match = RESOURCE.fullmatch(path)
-        if not match or match[1] != team:
+        if not match or match[1] not in ids:
             raise ValueError("Unknown resource")
         data = await fetch(path, **params)
-        kind = match[2]
+        team, kind = match.groups()
         if kind == "usage":
             if data["team_id"] != team:
                 raise ValueError("Unexpected scope")
@@ -149,7 +180,7 @@ def scoped_reader(fetch, team):
 
 
 async def authorize(request, path, team):
-    root = "tomato:judge:v1:" + team + ":"
+    root = session_prefix(team)
     async with memory_store() as db:
         if path == "session" and request.method == "POST":
             ip = request.headers.get("x-tomato-client-ip", "local")

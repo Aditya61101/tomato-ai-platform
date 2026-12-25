@@ -61,7 +61,7 @@ async def main():
             return httpx.Response(
                 200,
                 json={
-                    "team_id": team,
+                    "team_id": request.url.path.split("/")[-2],
                     "budget_inr": "25",
                     "remaining_inr": "10.66",
                     "confirmed_inr": "12.34",
@@ -70,10 +70,13 @@ async def main():
                     "window_start": "2026-12-01",
                 },
             )
+        ranked = [{"team_id": team, "confirmed_inr": "12.34"}]
+        if request.url.params.get("limit") == "100":
+            ranked.append({"team_id": other, "confirmed_inr": "1.25"})
         return httpx.Response(
             200,
             json={
-                "teams": [{"team_id": team, "confirmed_inr": "12.34"}],
+                "teams": ranked,
                 "next_offset": None,
                 "start": request.url.params.get("start"),
                 "end": request.url.params.get("end"),
@@ -152,6 +155,13 @@ async def main():
                 return result.json()
 
             assert first.json()["tools"][0]["arguments"]["period"] == "yesterday"
+            runner = await ask("Which team spent the second most?")
+            assert "Other" in runner["answer"] and "₹1.25" in runner["answer"]
+            assert runner["tools"][0]["arguments"] == {"limit": 2, "period": "yesterday"}
+            second_budget = await ask("How much budget does that team have remaining?")
+            assert second_budget["tools"][0]["arguments"]["team_id"] == other
+            assert "Other" in second_budget["answer"]
+            await ask("highest yesterday")
             repeated = await ask("What about today?")
             assert repeated["tools"][0]["arguments"]["period"] == "today"
             await ask("highest yesterday")

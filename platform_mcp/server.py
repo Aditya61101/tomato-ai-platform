@@ -246,7 +246,7 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
 
     if demo_team:
         # Isolated tool registry and transport. The guest app is never mounted publicly.
-        guest = build(secrets.token_hex(32), admin, host, transport, scope=str(UUID(demo_team)))
+        guest = build(secrets.token_hex(32), admin, host, transport, scope=demo_team)
         original = app.router.lifespan_context
 
         @asynccontextmanager
@@ -284,5 +284,5 @@ def create_app():
         os.environ["MCP_TOKEN"],
         os.environ["ADMIN_TOKEN"],
         os.environ["MCP_HOST"],
-        demo_team=os.getenv("ADMIN_DEMO_TEAM_ID"),
+        demo_team=demo.configured_teams(os.environ),
     )

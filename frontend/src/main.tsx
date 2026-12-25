@@ -78,7 +78,7 @@ function Console({ logout }: { logout: () => void }) {
     cache = useQueryClient(),
     busy = useIsFetching();
   const teams = q.data ?? [],
-    team = demo ? teams[0] : teams.find((t) => t.id === scope),
+    team = teams.find((t) => t.id === scope),
     id = team?.id ?? "",
     base = "/teams/" + id;
   return (
@@ -115,7 +115,7 @@ function Console({ logout }: { logout: () => void }) {
                 }}
               >
                 <Icon size={18} />
-                {demo && i === 2 ? "Team" : name}
+                {demo && i === 2 ? "Teams" : name}
               </button>
             </div>
           ))}
@@ -148,17 +148,17 @@ function Console({ logout }: { logout: () => void }) {
           </button>
           <span className="hidden sm:block">
             AI gateway <span className="mx-2 text-stone-300">/</span>{" "}
-            <b>{views[tab][0]}</b>
+            <b>{demo && tab === 2 ? "Teams" : views[tab][0]}</b>
           </span>
 
           <select
             aria-label="Team scope"
-            hidden={demo || tab >= 6}
+            hidden={tab >= 6}
             className="ml-auto"
             value={id}
             onChange={(e) => set(e.target.value)}
           >
-            <option value="">All teams</option>
+            <option value="">{demo ? "All demo teams" : "All teams"}</option>
             {teams.map((t) => (
               <option value={t.id} key={t.id}>
                 {t.name}
@@ -176,7 +176,7 @@ function Console({ logout }: { logout: () => void }) {
         </header>
         <main key={tab + ":" + id}>
           <div className="flex items-center gap-3 justify-between flex-wrap">
-            <h1>{views[tab][0]}</h1>
+            <h1>{demo && tab === 2 ? "Teams" : views[tab][0]}</h1>
             {tab < 2 && (
               <span className="flex items-center gap-2 text-sm text-muted-foreground">
                 <CalendarDays size={16} />
@@ -185,7 +185,7 @@ function Console({ logout }: { logout: () => void }) {
             )}
           </div>
           {demo && <div className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950">
-            Read-only demo · {team?.name} · 30-minute session · 10 Copilot questions
+            Read-only demo · {tab < 6 && team ? team.name : "All demo teams"} · 30-minute session · 10 Copilot questions
           </div>}
           <State q={q} />
           {q.data &&
@@ -194,12 +194,18 @@ function Console({ logout }: { logout: () => void }) {
             ) : tab === 1 ? (
               <Traces id={id} teams={teams} />
             ) : tab === 2 && demo ? (
-              <section className="panel grid gap-3">
-                <h2>{team?.name}</h2>
-                <p>Routing policy · {team?.default_routing_policy}</p>
-                <p>Monthly budget · {team?.budget_inr == null ? "Unlimited" : "₹" + Number(team.budget_inr)} · {team?.budget_tokens ?? "Unlimited"} tokens</p>
-                <p>API keys and configuration are private.</p>
-              </section>
+              <div className="grid gap-4 md:grid-cols-2">
+                {(team ? [team] : teams).map(t => (
+                  <section key={t.id} className="panel grid gap-3">
+                    <h2>{t.name}</h2>
+                    <p>Routing policy · {t.default_routing_policy}</p>
+                    <p>Monthly budget · {t.budget_inr == null ? "Unlimited" : "₹" + Number(t.budget_inr)} · {t.budget_tokens ?? "Unlimited"} tokens</p>
+                    <Button variant="outline" onClick={() => { set(t.id); go(0); }}>
+                      View overview
+                    </Button>
+                  </section>
+                ))}
+              </div>
             ) : tab === 2 ? (
               <Teams teams={teams} team={team} choose={set} />
             ) : tab === 7 ? (
@@ -213,7 +219,7 @@ function Console({ logout }: { logout: () => void }) {
                   Choose a team above to view {views[tab][0].toLowerCase()}.
                 </p>
                 <Button variant="outline" onClick={() => go(2)}>
-                  Manage teams
+                  {demo ? "View demo teams" : "Manage teams"}
                 </Button>
               </section>
             ) : tab === 5 ? (
@@ -261,7 +267,7 @@ function App() {
       const api = client(token, true);
       const expires = Date.now() + expires_in * 1000;
       const teams = await api.request<Team[]>("/teams");
-      if (teams.length !== 1) throw Error();
+      if (!teams.length) throw Error();
       const cache = new QueryClient({defaultOptions: {queries: {
         retry: false, refetchOnWindowFocus: false, staleTime: 10000,
       }}});
@@ -325,7 +331,7 @@ function App() {
           <Button type="button" disabled={busy} size="lg" onClick={visit}>
             Explore live demo <ArrowRight />
           </Button>
-          <small>Read-only access to one demo team. No token required.</small>
+          <small>Read-only access to published demo teams. No token required.</small>
           <hr />
           <label>
             Administrator token

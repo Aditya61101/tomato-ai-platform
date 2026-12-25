@@ -13,6 +13,14 @@ from tomato.db.models import Team
 from tomato.db.phase2 import TeamUsageWindow, Trace, TraceAttempt, UsageLedger, UsageReservation
 from tomato.runtime import ApiError, sessions
 
+TeamIDs = Annotated[list[UUID] | None, Query(min_length=1, max_length=50)]
+
+
+def scope_receipt(team_ids: list[UUID] | None) -> dict:
+    # Guest callers fail closed against older controls that ignore unknown filters.
+    return {"applied_team_ids": team_ids} if team_ids is not None else {}
+
+
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=10_000)]
 RequestId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
@@ -190,6 +198,7 @@ def register_usage_routes(app, require_admin) -> None:
     async def traces(
         request: Request,
         team_id: UUID | None = None,
+        team_ids: TeamIDs = None,
         start: AwareDatetime | None = None,
         end: AwareDatetime | None = None,
         limit: Limit = 25,
@@ -199,6 +208,8 @@ def register_usage_routes(app, require_admin) -> None:
         query = select(Trace).where(Trace.occurred_at >= start, Trace.occurred_at < end)
         if team_id is not None:
             query = query.where(Trace.team_id == team_id)
+        if team_ids is not None:
+            query = query.where(Trace.team_id.in_(team_ids))
         query = (
             query.order_by(Trace.occurred_at.desc(), Trace.request_id.desc())
             .limit(limit + 1)
@@ -207,6 +218,7 @@ def register_usage_routes(app, require_admin) -> None:
         async with sessions(request)() as session:
             rows = list(await session.scalars(query))
             return {
+                **scope_receipt(team_ids),
                 "items": [trace_payload(row) for row in rows[:limit]],
                 "next_offset": offset + limit
                 if len(rows) > limit and offset + limit <= 10_000
@@ -214,10 +226,17 @@ def register_usage_routes(app, require_admin) -> None:
             }
 
     @router.get("/traces/{request_id}")
-    async def trace(request: Request, request_id: RequestId, team_id: UUID | None = None) -> dict:
+    async def trace(
+        request: Request,
+        request_id: RequestId,
+        team_id: UUID | None = None,
+        team_ids: TeamIDs = None,
+    ) -> dict:
         query = select(Trace).where(Trace.request_id == request_id)
         if team_id is not None:
             query = query.where(Trace.team_id == team_id)
+        if team_ids is not None:
+            query = query.where(Trace.team_id.in_(team_ids))
         async with sessions(request)() as session:
             found = await session.scalar(query)
             if found is None:
@@ -227,12 +246,13 @@ def register_usage_routes(app, require_admin) -> None:
                 .where(TraceAttempt.request_id == request_id)
                 .order_by(TraceAttempt.attempt)
             )
-            return trace_payload(found) | {"attempts": list(attempts)}
+            return scope_receipt(team_ids) | trace_payload(found) | {"attempts": list(attempts)}
 
     @router.get("/metrics")
     async def metrics(
         request: Request,
         team_id: UUID | None = None,
+        team_ids: TeamIDs = None,
         start: AwareDatetime | None = None,
         end: AwareDatetime | None = None,
         limit: Limit = 25,
@@ -244,6 +264,9 @@ def register_usage_routes(app, require_admin) -> None:
         if team_id is not None:
             observed.append(Trace.team_id == team_id)
             durable.append(UsageReservation.team_id == team_id)
+        if team_ids is not None:
+            observed.append(Trace.team_id.in_(team_ids))
+            durable.append(UsageReservation.team_id.in_(team_ids))
         traffic = select(
             func.count().label("requests"),
             func.coalesce(func.sum(Trace.attempt_count), 0).label("traced_attempts"),
@@ -339,6 +362,7 @@ def register_usage_routes(app, require_admin) -> None:
         return {
             "start": start,
             "end": end,
+            **scope_receipt(team_ids),
             **counts,
             **total,
             "error_rate": counts["errors"] / n if n else None,

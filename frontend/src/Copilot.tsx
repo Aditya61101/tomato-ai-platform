@@ -63,14 +63,14 @@ export function Copilot() {
   }
   return <section className="panel flex flex-col gap-4 min-w-0">
     <div className="flex items-center justify-between gap-3 flex-wrap">
-      <span className="text-sm text-muted-foreground">{api.demo ? "Demo team" : "Platform-wide"} · Read-only · Context expires after 30 minutes idle</span>
+      <span className="text-sm text-muted-foreground">{api.demo ? "All demo teams" : "Platform-wide"} · Read-only · Context expires after 30 minutes idle</span>
       <Button variant="outline" disabled={busy || !turns.length} onClick={clear}><Trash2 />Clear chat</Button>
     </div>
     <div ref={log} role="log" aria-label="Conversation" className="overflow-y-auto h-[48dvh] space-y-5 py-2">
       {!turns.length && <div className="max-w-xl mx-auto grid gap-3 py-6">
         <Bot className="text-emerald-800" size={32} />
         <h2>Ask about your gateway</h2>
-        {prompts.map(p => <button key={p} disabled={busy} onClick={() => send(p)}
+        {(api.demo ? ["Which team spent the most in the last seven days?", ...prompts.slice(1)] : prompts).map(p => <button key={p} disabled={busy} onClick={() => send(p)}
           className="text-left border rounded-xl p-3 hover:bg-emerald-50">{p}</button>)}
       </div>}
       {turns.map(({question, response, error}, i) => <div key={i} className="space-y-3">

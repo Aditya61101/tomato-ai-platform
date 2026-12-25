@@ -1058,3 +1058,52 @@ async def test_publisher_backpressure_preserves_accounting(stack):
                 .where(UsageReservation.team_id == UUID(team))
             )
         assert count == 2
+
+
+async def test_multi_team_scope_filters_ledger_and_traces_before_aggregation(stack):
+    async with stack() as (app, client, _, admin, _, _):
+        visible = []
+        private_request = None
+        for latency in (10, 30, 9000):
+            team, key_id, headers = await provision(admin)
+            private = latency == 9000
+            if not private:
+                visible.append(team)
+            for _ in range(3 if private else 1):
+                assert (await chat(client, headers)).status_code == 200
+            rid = uuid4().hex
+            if private:
+                private_request = rid
+            async with app.state.resources.sessions.begin() as session:
+                session.add(
+                    Trace(
+                        request_id=rid,
+                        occurred_at=func.now(),
+                        team_id=UUID(team),
+                        key_id=UUID(key_id),
+                        policy="cheapest",
+                        stream=False,
+                        http_status=500 if private else 200,
+                        latency_ms=latency,
+                        attempt_count=1,
+                        fallback=private,
+                        cache_hit=private,
+                        usage={},
+                    )
+                )
+        params = {"team_ids": visible}
+        metrics = (await admin.get("/admin/metrics", params=params)).json()
+        assert metrics["applied_team_ids"] == visible
+        assert metrics["requests"] == metrics["accounting_attempts"] == 2
+        assert metrics["errors"] == metrics["hits"] == metrics["fallbacks"] == 0
+        assert metrics["p50_ms"] == 20 and metrics["p95_ms"] == pytest.approx(29)
+        assert {row["team_id"] for row in metrics["teams"]} == set(visible)
+        assert sum(row["accounting_attempts"] for row in metrics["providers"]) == 2
+        expected = sum([Decimal((await usage(admin, t))["confirmed_inr"]) for t in visible])
+        assert Decimal(metrics["confirmed_inr"]) == expected
+        page = (await admin.get("/admin/traces", params=params)).json()
+        assert {row["team_id"] for row in page["items"]} == set(visible)
+        assert (
+            await admin.get(f"/admin/traces/{private_request}", params=params)
+        ).status_code == 404
+        assert (await admin.get("/admin/metrics")).json()["accounting_attempts"] == 5

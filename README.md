@@ -44,9 +44,9 @@ docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml down 
 ## Evaluator API and demo access
 
 **Judge sign-in** — Open the deployed console in an incognito tab and choose **Explore live demo**.
-No administrator credential is required. The operator must first [enable a public demo team](docs/JUDGE_ACCESS.md).
+No administrator credential is required. The operator must first [configure public demo teams](docs/JUDGE_ACCESS.md).
 Inspect the last 30 days of traffic, prompt versions, datasets and evaluation comparisons.
-MCP Explorer and Platform Copilot use only the published team. Try “Compare provider costs over the last seven days.”
+MCP Explorer and Platform Copilot use only active allowlisted demo teams. Switch between combined and individual team views on the dashboard. Try “Compare provider costs over the last seven days.”
 The separate refund demo opens from the sidebar. Automated tests use the endpoints below independently.
 
 | Contract | Behavior |
