@@ -7,6 +7,7 @@ for (const width of [390, 1440]) {
     const token = "judge_" + "a".repeat(64);
     const team = { id: "demo", name: "Refund Intelligence", active: true };
     let revoked = false;
+    let remaining = 1;
     await page.route("**/admin/**", async route => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
@@ -21,8 +22,13 @@ for (const width of [390, 1440]) {
         revoked = true;
         return route.fulfill({status: 204});
       }
+      if (name === "mcp/chat" && req.method() === "POST") {
+        remaining -= 1;
+        return route.fulfill({json:{answer:"Example answer",tools:[],gateway_request_ids:[]}});
+      }
       expect(req.method()).toBe("GET");
       const fixtures: Record<string,unknown> = {
+        session: {chat_limit:20,remaining},
         teams: [team, {...team,id:"two",name:"Support"}],
         metrics: {requests: 0, teams: [], providers: [], hits: 0, errors: 0},
         "mcp/explorer": [],
@@ -52,6 +58,11 @@ for (const width of [390, 1440]) {
     await expect(page.getByText("New comparison")).toHaveCount(0);
     await navigate("Platform Copilot");
     await expect(page.getByText(/All demo teams · Read-only/)).toBeVisible();
+    await expect(page.getByText("1 of 20 questions remaining")).toBeVisible();
+    await page.getByLabel("Question", {exact:true}).fill("Highest spend?");
+    await click("Send");
+    await expect(page.getByText("0 of 20 questions remaining")).toBeVisible();
+    await expect(page.getByRole("button", {name:"Send", exact:true})).toBeDisabled();
     expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
     if (width < 1024) await click("Menu");
     await click("Sign out");

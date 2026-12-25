@@ -18,6 +18,7 @@ import {
   State,
   Editor,
   Json,
+  CopyButton,
   Modal,
 } from "./shared";
 export function Teams({
@@ -219,6 +220,7 @@ export function Teams({
         <Modal title="Save your key now" close={() => reveal("")}>
           <p>This is the only time the full key is displayed.</p>
           <pre>{secret}</pre>
+          <CopyButton text={secret} label="Copy API key" />
         </Modal>
       )}
     </>

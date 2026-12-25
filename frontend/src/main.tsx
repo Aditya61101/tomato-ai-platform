@@ -185,7 +185,7 @@ function Console({ logout }: { logout: () => void }) {
             )}
           </div>
           {demo && <div className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950">
-            Read-only demo · {tab < 6 && team ? team.name : "All demo teams"} · 30-minute session · 10 Copilot questions
+            Read-only demo · {tab < 6 && team ? team.name : "All demo teams"} · 30-minute session · 20 Copilot questions
           </div>}
           <State q={q} />
           {q.data &&

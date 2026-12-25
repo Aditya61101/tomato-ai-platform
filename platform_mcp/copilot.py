@@ -185,6 +185,11 @@ def choose_scope(question, history, directory, name, args):
         if len(ids) != 1 or args.get("request_id") != ids[0]:
             return "Please provide one valid gateway request ID."
     explicit = [p for p, pattern in PERIODS.items() if re.search(pattern, q)]
+    args.pop("as_of", None)  # Only verified server-side conversation state supplies anchors.
+    fresh = re.search(r"\b(?:refresh|fresh|latest|updated|as of now|right now)\b", q)
+    related = (
+        reference or PERIOD_REF.search(q) or (name == "rank_teams_by_spend" and SECOND.search(q))
+    )
     if "period" in args or name in {
         "rank_teams_by_spend",
         "get_platform_metrics",
@@ -200,6 +205,8 @@ def choose_scope(question, history, directory, name, args):
             args["period"] = previous["period"]
         else:
             args.setdefault("period", "yesterday" if name == "rank_teams_by_spend" else "last_24h")
+        if related and not explicit and not fresh and previous.get("as_of"):
+            args["as_of"] = previous["as_of"]
     return None
 
 
@@ -354,7 +361,16 @@ async def respond(session, tools, client, question, history, directory, ids):
     functions = [
         {
             "type": "function",
-            "function": {"name": t.name, "description": t.description, "parameters": t.inputSchema},
+            "function": {
+                "name": t.name,
+                "description": t.description,
+                "parameters": {
+                    **t.inputSchema,
+                    "properties": {
+                        k: v for k, v in t.inputSchema["properties"].items() if k != "as_of"
+                    },
+                },
+            },
         }
         for t in tools
         if t.name in schemas
@@ -388,6 +404,10 @@ async def respond(session, tools, client, question, history, directory, ids):
     result = await session.call_tool(name, args)
     elapsed = round((time.monotonic() - start) * 1000)
     if result.isError:
+        if any("Control service unavailable" in getattr(c, "text", "") for c in result.content):
+            from demo import ControlUnavailable
+
+            raise ControlUnavailable()
         raise ValueError
     facts = result.structuredContent
     if facts is None:
@@ -415,9 +435,13 @@ async def respond(session, tools, client, question, history, directory, ids):
         ]
     if args.get("period"):
         context["period"] = args["period"]
+        if facts.get("as_of"):
+            context["as_of"] = facts["as_of"]
     elif team_id and previous.get("team_id") == team_id and previous.get("period"):
         # Monthly usage does not replace the previous analytics period.
         context["period"] = previous["period"]
+        if previous.get("as_of"):
+            context["as_of"] = previous["as_of"]
     if len(json.dumps(facts)) > 24000:
         raise ValueError
     answer = formatted_answer(question, name, args, facts, team_name)
@@ -522,8 +546,13 @@ async def chat(request, session, tools, read, admin):
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             return reply({"error": {"message": "Gateway limit reached. Check team quota."}}, 429)
-    except Exception:
-        pass
+    except Exception as exc:
+        from demo import ControlUnavailable
+
+        if isinstance(exc, ControlUnavailable):
+            return reply(
+                {"error": {"message": "Control service unavailable. Try again later."}}, 503
+            )
     return reply(
         {"error": {"message": "Could not verify this answer. Check the ID and services."}}, 502
     )

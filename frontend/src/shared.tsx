@@ -1,4 +1,5 @@
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
+import { Copy } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
@@ -97,20 +98,39 @@ export function Modal({
     </Dialog>
   );
 }
+export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [status, setStatus] = useState("");
+  useEffect(() => setStatus(""), [text]);
+  return <span className="inline-flex items-center gap-2">
+    <Button type="button" size="sm" variant="outline" onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setStatus("Copied");
+      } catch {
+        setStatus("Clipboard unavailable. Select and copy the text manually.");
+      }
+    }}><Copy size={14} />{label}</Button>
+    <small role="status">{status}</small>
+  </span>;
+}
 export function Json({ data }: { data: unknown }) {
-  return <pre>{JSON.stringify(data, null, 2)}</pre>;
+  const text = JSON.stringify(data, null, 2) ?? "";
+  return <div className="grid gap-2 min-w-0">
+    <div className="flex justify-end"><CopyButton text={text} label="Copy JSON" /></div>
+    <pre>{text}</pre>
+  </div>;
 }
 export function Editor({ initial }: { initial: unknown }) {
+  const [text, setText] = useState(JSON.stringify(initial, null, 2));
   return (
-    <label>
-      JSON
-      <textarea
-        required
-        name="json"
-        rows={10}
-        defaultValue={JSON.stringify(initial, null, 2)}
-      />
-    </label>
+    <div className="grid gap-2">
+      <label>
+        JSON
+        <textarea required name="json" rows={10} value={text}
+          onChange={e => setText(e.target.value)} />
+      </label>
+      <div className="flex justify-end"><CopyButton text={text} label="Copy JSON" /></div>
+    </div>
   );
 }
 export function Form({

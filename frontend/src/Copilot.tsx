@@ -1,7 +1,8 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { Bot, Send, Trash2 } from "lucide-react";
-import { Api } from "./api";
-import { Button } from "./shared";
+import { useQueryClient } from "@tanstack/react-query";
+import { Api, useRead } from "./api";
+import { Button, Json, CopyButton } from "./shared";
 
 type Reply = {
   answer: string;
@@ -17,6 +18,9 @@ const prompts = [
 
 export function Copilot() {
   const api = useContext(Api);
+  const cache = useQueryClient();
+  const quota = useRead<{chat_limit:number;remaining:number}>(api.demo ? "/session" : "");
+  const exhausted = api.demo && quota.data?.remaining === 0;
   const [id, changeId] = useState(() => crypto.randomUUID());
   const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, write] = useState("");
@@ -29,7 +33,7 @@ export function Copilot() {
   }, [turns]);
   async function send(text: string) {
     const question = text.trim();
-    if (busy || !question) return;
+    if (busy || exhausted || !question) return;
     const previous = turns.slice(-19);
     setTurns([...previous, { question }]);
     write("");
@@ -43,6 +47,7 @@ export function Copilot() {
     } catch (e) {
       setTurns([...previous, { question, error: e instanceof Error ? e.message : "Request failed" }]);
     } finally {
+      if (api.demo) void cache.invalidateQueries({queryKey:["/session"]});
       setBusy(false);
       input.current?.focus();
     }
@@ -66,31 +71,34 @@ export function Copilot() {
       <span className="text-sm text-muted-foreground">{api.demo ? "All demo teams" : "Platform-wide"} · Read-only · Context expires after 30 minutes idle</span>
       <Button variant="outline" disabled={busy || !turns.length} onClick={clear}><Trash2 />Clear chat</Button>
     </div>
+    {api.demo && <p role="status" className="text-sm">{quota.data ? `${quota.data.remaining} of ${quota.data.chat_limit} questions remaining` : "Checking session quota…"}</p>}
+    {exhausted && <p className="text-sm">All session questions used. Sign out and start a new demo session. Clearing chat does not reset the quota.</p>}
     <div ref={log} role="log" aria-label="Conversation" className="overflow-y-auto h-[48dvh] space-y-5 py-2">
       {!turns.length && <div className="max-w-xl mx-auto grid gap-3 py-6">
         <Bot className="text-emerald-800" size={32} />
         <h2>Ask about your gateway</h2>
-        {(api.demo ? ["Which team spent the most in the last seven days?", ...prompts.slice(1)] : prompts).map(p => <button key={p} disabled={busy} onClick={() => send(p)}
+        {(api.demo ? ["Which team spent the most in the last seven days?", ...prompts.slice(1)] : prompts).map(p => <button key={p} disabled={busy || exhausted} onClick={() => send(p)}
           className="text-left border rounded-xl p-3 hover:bg-emerald-50">{p}</button>)}
       </div>}
       {turns.map(({question, response, error}, i) => <div key={i} className="space-y-3">
         <div className="ml-auto w-fit max-w-[88%] bg-[#17453c] text-white rounded-2xl p-3 whitespace-pre-wrap break-words">{question}</div>
         {error ? <p role="alert">{error}</p> : response ? <div className="max-w-3xl grid gap-2">
           <p className="whitespace-pre-wrap break-words">{response.answer}</p>
+          <CopyButton text={response.answer} label="Copy answer" />
           {(response.tools.length > 0 || response.gateway_request_ids.length > 0) ? <details className="text-sm min-w-0">
             <summary className="cursor-pointer text-muted-foreground">
               {response.tools.map(t => t.name + " · " + t.latency_ms + " ms").join(", ") || "No tool used"} · Gateway traces
             </summary>
-            <pre className="whitespace-pre-wrap break-all bg-stone-50 rounded-xl p-3 text-xs">{JSON.stringify({
+            <Json data={{
               gateway_request_ids: response.gateway_request_ids, tools: response.tools,
-            }, null, 2)}</pre>
+            }} />
           </details> : <small className="text-muted-foreground">No tool or gateway request used</small>}
         </div> : <p role="status">Checking platform data…</p>}
       </div>)}
     </div>
     {error && <p role="alert">{error}</p>}
     <form className="flex items-end gap-3" onSubmit={e => { e.preventDefault(); void send(draft); }}>
-      <textarea ref={input} aria-label="Question" rows={2} className="flex-1 min-w-0" maxLength={1200}
+      <textarea ref={input} aria-label="Question" rows={2} className="flex-1 min-w-0" maxLength={1200} disabled={exhausted}
         placeholder="Ask about spend, providers or a request ID…" value={draft}
         onChange={e => write(e.target.value)} onKeyDown={e => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -98,7 +106,7 @@ export function Copilot() {
             void send(draft);
           }
         }} />
-      <Button type="submit" disabled={busy || !draft.trim()} aria-label="Send"><Send /></Button>
+      <Button type="submit" disabled={busy || exhausted || !draft.trim()} aria-label="Send"><Send /></Button>
     </form>
     <small>Questions use your Copilot team budget. Check figures against the tool result.</small>
   </section>;

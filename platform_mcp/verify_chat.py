@@ -157,10 +157,27 @@ async def main():
             assert first.json()["tools"][0]["arguments"]["period"] == "yesterday"
             runner = await ask("Which team spent the second most?")
             assert "Other" in runner["answer"] and "₹1.25" in runner["answer"]
-            assert runner["tools"][0]["arguments"] == {"limit": 2, "period": "yesterday"}
+            assert runner["tools"][0]["arguments"]["limit"] == 2
+            assert runner["tools"][0]["arguments"]["period"] == "yesterday"
+            assert (
+                runner["tools"][0]["result"]["as_of"] == first.json()["tools"][0]["result"]["as_of"]
+            )
             second_budget = await ask("How much budget does that team have remaining?")
             assert second_budget["tools"][0]["arguments"]["team_id"] == other
             assert "Other" in second_budget["answer"]
+            rolling = await ask("Which team spent the most in the last seven days?")
+            second_rolling = await ask("Which team spent the second most?")
+            assert (
+                rolling["tools"][0]["result"]["end"] == second_rolling["tools"][0]["result"]["end"]
+            )
+            assert (
+                rolling["tools"][0]["result"]["start"]
+                == second_rolling["tools"][0]["result"]["start"]
+            )
+            refreshed = await ask("Which team spent the most in the last seven days?")
+            assert (
+                refreshed["tools"][0]["result"]["as_of"] != rolling["tools"][0]["result"]["as_of"]
+            )
             await ask("highest yesterday")
             repeated = await ask("What about today?")
             assert repeated["tools"][0]["arguments"]["period"] == "today"
@@ -175,6 +192,7 @@ async def main():
             assert all(x in budget["answer"] for x in ("Support", "₹10.66", "49.36%", "₹25.00"))
             error = await ask("What was its error rate during that period?")
             assert error["tools"][0]["arguments"]["period"] == "yesterday"
+            assert error["tools"][0]["result"]["as_of"] == follow["tools"][0]["result"]["as_of"]
             assert "5.00%" in error["answer"]
             for question, expected in [
                 ("wrong budget for that team", copilot.CLARIFY),

@@ -114,8 +114,7 @@ export function client(token: string, demo = false) {
       throw Error(
         res.status === 401
           ? demo ? "Demo session expired. Sign in again." : "Check your administrator token."
-          : demo && res.status === 429 ? "Demo limit reached. Try again later."
-          : result?.error?.message ||
+          : result?.error?.message || (res.status === 503 ? "Control service unavailable. Try again later." : res.status === 429 ? "Request limit reached. Try again later." : "") ||
               "Request failed (HTTP " +
                 res.status +
                 "). Check the input and control service.",

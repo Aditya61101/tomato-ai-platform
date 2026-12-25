@@ -19,7 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -43,6 +43,13 @@ def window(period, now):
         "last_7d": (now - timedelta(days=7), now),
     }[period]
     return {"start": start.isoformat(), "end": end.isoformat()}
+
+
+def anchor_time(as_of):
+    now = datetime.now(UTC)
+    if as_of is not None and as_of > now + timedelta(seconds=5):
+        raise ValueError("Future analytics window")
+    return as_of or now
 
 
 def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
@@ -71,24 +78,32 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
                 response = await client.get(path, params=params)
                 response.raise_for_status()
                 return response.json()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise ValueError("Unknown resource") from None
+            raise demo.ControlUnavailable() from None
         except (httpx.HTTPError, ValueError):
-            raise ValueError("Control data unavailable or identifier unknown") from None
+            raise demo.ControlUnavailable() from None
 
     if scope:
         read = demo.scoped_reader(read, scope)
 
     @server.tool(annotations=READ)
     async def get_platform_metrics(
-        period: Period = "last_24h", team_id: UUID | None = None
+        period: Period = "last_24h", team_id: UUID | None = None, as_of: AwareDatetime | None = None
     ) -> dict:
         """Platform or team latency, errors, cache and confirmed INR for a period. Days use IST."""
         params = {"team_id": str(team_id)} if team_id else {}
-        data = await read("metrics", **window(period, datetime.now(UTC)), **params)
-        return select(
-            data,
-            MONEY + " start end requests p50_ms p95_ms errors error_rate "
-            "cache_hit_rate fallback_rate hits fallbacks",
-        )
+        anchor = anchor_time(as_of)
+        data = await read("metrics", **window(period, anchor), **params)
+        return {
+            "as_of": anchor.isoformat(),
+            **select(
+                data,
+                MONEY + " start end requests p50_ms p95_ms errors error_rate "
+                "cache_hit_rate fallback_rate hits fallbacks",
+            ),
+        }
 
     @server.tool(annotations=READ)
     async def get_team_spend(team_id: UUID) -> dict:
@@ -104,10 +119,13 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
 
     @server.tool(annotations=READ)
     async def rank_teams_by_spend(
-        period: Period = "yesterday", limit: Annotated[int, Field(ge=1, le=50)] = 5
+        period: Period = "yesterday",
+        limit: Annotated[int, Field(ge=1, le=50)] = 5,
+        as_of: AwareDatetime | None = None,
     ) -> dict:
         """Rank positive confirmed INR spend. Yesterday is the prior IST calendar day."""
-        interval = window(period, datetime.now(UTC))
+        anchor = anchor_time(as_of)
+        interval = window(period, anchor)
         offset = 0
         rows = []
         async with asyncio.timeout(15):
@@ -129,6 +147,7 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
                 for row in rows[:limit]:
                     row["team_name"] = names.get(row["team_id"])
             return {
+                "as_of": anchor.isoformat(),
                 **interval,
                 "teams": rows[:limit],
                 **select(data, "unconfirmed_attempts unpriced_confirmed_attempts"),
@@ -136,12 +155,14 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
 
     @server.tool(annotations=READ)
     async def get_provider_metrics(
-        period: Period = "last_24h", team_id: UUID | None = None
+        period: Period = "last_24h", team_id: UUID | None = None, as_of: AwareDatetime | None = None
     ) -> dict:
         """Provider costs, optionally for one team. Calendar periods use IST."""
         params = {"team_id": str(team_id)} if team_id else {}
-        data = await read("metrics", **window(period, datetime.now(UTC)), **params)
+        anchor = anchor_time(as_of)
+        data = await read("metrics", **window(period, anchor), **params)
         return {
+            "as_of": anchor.isoformat(),
             **select(data, "start end"),
             "providers": [
                 select(row, MONEY + " provider embedding_inr generation_inr")
@@ -224,7 +245,11 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
                     return Response(status_code=400)
                 result = await session.call_tool(payload["name"], payload["arguments"])
                 if result.isError:
-                    return Response(status_code=422)
+                    unavailable = any(
+                        "Control service unavailable" in getattr(c, "text", "")
+                        for c in result.content
+                    )
+                    return Response(status_code=503 if unavailable else 422)
                 data = result.structuredContent
                 if data is None:
                     data = json.loads(result.content[0].text)

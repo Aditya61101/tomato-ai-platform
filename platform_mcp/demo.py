@@ -12,6 +12,16 @@ from starlette.responses import JSONResponse, Response
 
 PREFIX = "/admin/mcp/demo/"
 TTL = 1800
+CHAT_LIMIT = 20
+
+
+class ControlUnavailable(Exception):
+    """Sanitized upstream failure."""
+
+    def __str__(self):
+        return "Control service unavailable"
+
+
 ID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 RESOURCE = re.compile(
     rf"teams/({ID})/(prompts(?:/{ID}/versions)?|datasets(?:/{ID}/snapshots(?:/[1-9][0-9]*/cases)?)?|evaluations(?:/{ID}/(?:comparison|results))?|usage)"
@@ -26,9 +36,14 @@ return n
 """
 ADMIT = """
 if redis.call('exists',KEYS[1])==0 then return -1 end
-if redis.call('hincrby',KEYS[1],'reads',1)>600 then return 0 end
-if ARGV[1]=='chat' and redis.call('hincrby',KEYS[1],'turns',1)>10 then return 0 end
-return 1
+if redis.call('hincrby',KEYS[1],'reads',1)>600 then return -2 end
+local turns=tonumber(redis.call('hget',KEYS[1],'turns') or '0')
+local limit=tonumber(ARGV[2])
+if ARGV[1]=='chat' then
+    if turns>=limit then return -3 end
+    turns=redis.call('hincrby',KEYS[1],'turns',1)
+end
+return 1+math.max(0,limit-turns)
 """
 
 
@@ -89,7 +104,7 @@ def scoped_reader(fetch, teams):
         ):
             data = await fetch(path, team_ids=ids, **params)
             if data.get("applied_team_ids") != ids:
-                raise ValueError("Missing control-plane scope receipt")
+                raise ControlUnavailable()
             if path == "metrics":
                 rows = data["teams"]
             elif path == "traces":
@@ -193,7 +208,9 @@ async def authorize(request, path, team):
                 pipe.hset(key, "reads", 0)
                 pipe.expire(key, TTL)
                 await pipe.execute()
-            return JSONResponse({"token": token, "expires_in": TTL}, headers=NO_STORE)
+            return JSONResponse(
+                {"token": token, "expires_in": TTL, "chat_limit": CHAT_LIMIT}, headers=NO_STORE
+            )
         values = request.headers.getlist("authorization")
         if len(values) != 1 or not re.fullmatch("Bearer judge_[0-9a-f]{64}", values[0]):
             return Response(status_code=401)
@@ -202,9 +219,28 @@ async def authorize(request, path, team):
             await db.delete(key)
             return Response(status_code=204)
         chat = path == "mcp/chat" and request.method == "POST"
-        result = await db.eval(ADMIT, 1, key, "chat" if chat else "read")
-        if result != 1:
-            return Response(status_code=401 if result == -1 else 429)
+        result = await db.eval(ADMIT, 1, key, "chat" if chat else "read", CHAT_LIMIT)
+        if result == -1:
+            return Response(status_code=401)
+        if result < 1:
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "demo_chat_limit" if result == -3 else "demo_read_limit",
+                        "message": (
+                            "All 20 Copilot questions used. Sign out and start a new demo session."
+                            if result == -3
+                            else "Demo request limit reached. Start a new session."
+                        ),
+                    }
+                },
+                status_code=429,
+                headers=NO_STORE,
+            )
+        if path == "session" and request.method == "GET":
+            return JSONResponse(
+                {"chat_limit": CHAT_LIMIT, "remaining": result - 1}, headers=NO_STORE
+            )
         request.state.memory_scope = key
     return None
 
@@ -239,5 +275,11 @@ async def handle(request, team, read, explore):
             query["start"] = (datetime.now(UTC) - timedelta(days=30)).isoformat()
         data = await read(path, **query)
         return JSONResponse(data, headers=NO_STORE)
+    except ControlUnavailable:
+        return JSONResponse(
+            {"error": {"message": "Control service unavailable. Try again later."}},
+            status_code=503,
+            headers=NO_STORE,
+        )
     except (KeyError, TypeError, ValueError):
         return Response(status_code=404)

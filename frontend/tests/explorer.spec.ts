@@ -20,6 +20,13 @@ for (const width of [390, 1440]) {
       });
       return route.fulfill({ json: { teams: [{ team_name: "Operations", confirmed_inr: "12.30" }] } });
     });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {value:{
+        writeText: async (value:string) => {
+          Object.defineProperty(window, "copiedJson", {value, configurable:true});
+        }
+      }, configurable:true});
+    });
     await page.goto("/");
     await page.getByLabel("Administrator token").fill("sample");
     const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
@@ -31,5 +38,9 @@ for (const width of [390, 1440]) {
     await expect(page.getByText("₹12.30", { exact: true })).toBeVisible();
     await page.getByText("Raw JSON").click();
     await expect(page.locator("pre")).toContainText("Operations");
+    await click("Copy JSON");
+    await expect(page.getByText("Copied", {exact:true})).toBeVisible();
+    const copied = await page.evaluate(() => (window as unknown as {copiedJson:string}).copiedJson);
+    expect(JSON.parse(copied)).toEqual({teams:[{team_name:"Operations",confirmed_inr:"12.30"}]});
   });
 }

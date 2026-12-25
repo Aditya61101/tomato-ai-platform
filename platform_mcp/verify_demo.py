@@ -35,11 +35,13 @@ class Sessions(Store):
         assert script == demo.ADMIT
         if key not in self.data:
             return -1
+        row = self.data[key]
+        turns = row.get("turns", 0)
         if args[0] == "chat":
-            row = self.data[key]
-            row["turns"] = row.get("turns", 0) + 1
-            return int(row["turns"] <= 10)
-        return 1
+            if turns >= args[1]:
+                return -3
+            row["turns"] = turns = turns + 1
+        return 1 + args[1] - turns
 
 
 async def main():
@@ -61,12 +63,15 @@ async def main():
     assert demo.session_prefix(allowed) != demo.session_prefix((team,))
     prefix = demo.PREFIX
     visits = []
+    unavailable = False
 
     def control(req):
         path = req.url.path
         assert req.headers["authorization"] == "Bearer " + ADMIN
         assert req.method == "GET"
         visits.append(path)
+        if unavailable or req.url.params.get("offset") == "98":
+            return httpx.Response(503)
         if path == "/admin/teams":
             return httpx.Response(
                 200,
@@ -160,7 +165,8 @@ async def main():
                 assert (await c.request(method, prefix + "teams")).status_code == 403
             assert visits == ["/admin/teams"]
             assert (await c.get(prefix + "metrics?team_ids=" + other)).status_code == 400
-            assert (await c.get(prefix + "metrics?offset=99")).status_code == 404
+            assert (await c.get(prefix + "metrics?offset=99")).status_code == 503
+            assert (await c.get(prefix + "metrics?offset=98")).status_code == 503
             assert (await c.get(prefix + "metrics")).json()["confirmed_inr"] == "5"
             assert (await c.get(prefix + "metrics?team_id=" + second)).json()[
                 "confirmed_inr"
@@ -187,14 +193,28 @@ async def main():
             assert [r["team_name"] for r in result.json()["teams"]] == ["Demo", "Support"]
             assert (await run("get_platform_metrics", team_id=other)).status_code == 422
             assert (await run("get_request_trace", request_id="a" * 32)).status_code == 422
+            unavailable = True
+            assert (await run("rank_teams_by_spend")).status_code == 503
+            assert (await c.get(prefix + "teams")).status_code == 503
+            unavailable = False
             body = {"message": "Which team spent the most?", "conversation_id": str(uuid4())}
 
             async def ask():
                 return await c.post(prefix + "mcp/chat", json=body)
 
-            for _ in range(10):
+            assert (await c.get(prefix + "session")).json()["remaining"] == 20
+            for i in range(20):
                 assert (await ask()).status_code == 200
-            assert (await ask()).status_code == 429
+                assert (await c.get(prefix + "session")).json()["remaining"] == 19 - i
+            blocked = await ask()
+            assert blocked.status_code == 429
+            assert blocked.json()["error"]["code"] == "demo_chat_limit"
+            assert (
+                await c.request(
+                    "DELETE", prefix + "mcp/chat", json={"conversation_id": body["conversation_id"]}
+                )
+            ).status_code == 200
+            assert (await c.get(prefix + "session")).json()["remaining"] == 0
             assert histories[1]
             assert await login() != first
             assert (await ask()).status_code == 200 and not histories[-1]

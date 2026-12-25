@@ -19,7 +19,7 @@ import {
   type Team,
   type Metrics,
 } from "./api";
-import { Button, Json, Modal, Panel, State, Table } from "./shared";
+import { Button, CopyButton, Json, Modal, Panel, State, Table } from "./shared";
 type Props = { teams: Team[]; id: string };
 export function TraceDetail({
   request,
@@ -34,7 +34,7 @@ export function TraceDetail({
   return (
     <Modal title="Request details" close={close}>
       <State q={q} />
-      {q.data && <Json data={q.data} />}
+      {q.data && <><CopyButton text={request} label="Copy request ID" /><Json data={q.data} /></>}
     </Modal>
   );
 }

@@ -1,7 +1,7 @@
 import { useContext, useState } from "react";
 import { Play, Cable } from "lucide-react";
 import { Api, useRead, money, pct, ms, type Team } from "./api";
-import { Button } from "./shared";
+import { Button, Json, CopyButton } from "./shared";
 
 type Field = {
   type: string;
@@ -48,11 +48,11 @@ function Results({ data }: { data: Data }) {
 function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
   const api = useContext(Api);
   const [busy, setBusy] = useState(false);
-  const [failed, fail] = useState(false);
+  const [failed, fail] = useState("");
   const [result, show] = useState<{ data: Data; elapsed: number }>();
-  const fields = Object.entries(tool.inputSchema.properties);
+  const fields = Object.entries(tool.inputSchema.properties).filter(([key]) => key !== "as_of");
   return <div className="min-w-0 grid gap-5 content-start">
-    <form className="panel grid gap-4" onChange={() => { show(undefined); fail(false); }}
+    <form className="panel grid gap-4" onChange={() => { show(undefined); fail(""); }}
       onSubmit={async e => {
         e.preventDefault();
         if (busy) return;
@@ -60,14 +60,14 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
         const args = Object.fromEntries(fields.map(([key, field]) =>
           [key, field.type === "integer" ? Number(form.get(key)) : form.get(key)]));
         setBusy(true);
-        fail(false);
+        fail("");
         show(undefined);
         if (args.team_id === "") delete args.team_id;
         const start = performance.now();
         try {
           const data = await api.request<Data>(path, "POST", { name: tool.name, arguments: args });
           show({ data, elapsed: performance.now() - start });
-        } catch { fail(true); }
+        } catch (e) { fail(e instanceof Error ? e.message : "Could not run tool"); }
         finally { setBusy(false); }
       }}>
       <h2>{title(tool.name)}</h2>
@@ -85,13 +85,13 @@ function Runner({ tool, teams }: { tool: Tool; teams: Team[] }) {
         </label>)}
       </fieldset>
       <Button className="justify-self-start" disabled={busy}><Play />{busy ? "Running…" : "Run tool"}</Button>
-      {failed && <p role="alert">Couldn’t run this tool. Check the inputs and service availability.</p>}
+      {failed && <p role="alert">{failed}</p>}
     </form>
     {result && <section className="panel grid gap-4 min-w-0">
       <div className="flex justify-between"><h2>Result</h2><small>{ms(result.elapsed)} round trip</small></div>
       <Results data={result.data} />
       <details className="min-w-0"><summary className="cursor-pointer">Raw JSON</summary>
-        <pre className="text-xs overflow-auto mt-3">{JSON.stringify(result.data, null, 2)}</pre>
+        <Json data={result.data} />
       </details>
     </section>}
   </div>;
@@ -120,7 +120,7 @@ export function Explorer({ teams }: { teams: Team[] }) {
     {!demo && <details className="panel text-sm">
       <summary className="cursor-pointer font-semibold">Connect an external client</summary>
       <p className="my-3">Use Streamable HTTP with a dedicated operator MCP bearer token. Keep your admin token separate.</p>
-      <code className="break-all">{location.origin}/mcp</code>
+      <code className="break-all">{location.origin}/mcp</code> <CopyButton text={location.origin + "/mcp"} label="Copy URL" />
     </details>}
   </>;
 }

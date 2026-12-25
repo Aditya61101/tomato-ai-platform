@@ -40,7 +40,7 @@ Rebuild the control service before the sidecar. The private admin metrics and tr
 routes accept repeated team_ids UUID parameters. SQL filters both traffic and billing
 before aggregation, percentile calculation and pagination. The bridge checks the
 applied_team_ids receipt and refuses unscoped responses from an old control service.
-Browser-supplied team_ids is rejected. No database migration is needed.
+Browser-supplied team_ids is rejected. A missing scope receipt or upstream service failure returns a sanitized 503; unknown or disallowed resources remain 404 for direct reads (invalid MCP calls remain 422). No database migration is needed.
 
 For local development, from the repository root with the core stack already running:
 
@@ -53,6 +53,21 @@ docker exec -e VERIFY_DEMO_REDIS=1 -e COPILOT_REDIS_URL=redis://redis:6379/14 to
 Use an isolated test Redis database for verification. Reload Vite and start a new session.
 Compare the sum of individual team confirmed charges to the combined total in a quiet
 window. Verify a private team ID and a private trace ID both fail.
+
+## Conversation and copy controls
+
+Copilot stores the verified analytics as_of timestamp alongside the period and team reference.
+Related provider/error/ranking questions reuse it, including a second-place query after a
+monthly-budget follow-up. Explicit time-period changes or requests for fresh data start a
+new window. Monthly budgets remain current UTC-month figures. This fixes moving window
+boundaries, but late trace arrival or settlement can still revise historical aggregates.
+The model cannot choose the anchor: the server inserts it from verified context.
+
+Copy JSON is available through the shared viewer for request traces, prompt versions,
+dataset cases and evaluation details, and in MCP and Copilot tool evidence. Copy buttons
+also cover editable JSON, request IDs, answers, one-time API keys, external MCP URL and refund references. Clipboard
+writes require a supported secure browser context (HTTPS or localhost) and explicit clicks.
+The UI reports success or offers manual selection if clipboard access fails.
 
 ## Operator setup
 
@@ -96,7 +111,7 @@ stack does not roll back the sidecar.
 POST /admin/mcp/demo/session creates an opaque bearer. DELETE on the same path revokes
 it. Redis holds only a digest in the session key. Admission allows six creations per IP
 and 30 total per 60-second counter window. Each session allows 600 authenticated operations
-including up to 10 chat submissions. Invalid turns count. New sessions reset those limits.
+including up to 20 chat submissions. GET /admin/mcp/demo/session returns chat_limit and remaining for the authenticated viewer. The UI refreshes this after each submission. Invalid turns count. Clearing a conversation does not restore the quota. At exhaustion the UI disables sending and the backend returns 429 with demo_chat_limit; start a new session. New sessions reset only their per-session quota, not the shared monthly Copilot budget or RPM limit.
 The shared Copilot team budget and RPM limit bound paid usage across visitors. Public
 traffic can exhaust that shared budget. Redis errors fail closed.
 
@@ -125,7 +140,7 @@ npm run build
 npm test -- demo.spec.ts
 ~~~
 
-The mobile and desktop Playwright cases use mocked HTTP. For deployment acceptance
+The mobile and desktop Playwright cases use mocked HTTP. Targeted tests cover session quota updates and copying the exact JSON. The offline protocol, Copilot and demo regression scripts passed with mocked stores; real Redis checks require the operator environment; the five targeted Playwright cases could not launch here because Chromium is not installed. For deployment acceptance
 repeat the walkthrough in incognito, confirm unauthenticated /admin/teams returns
 401, confirm each published team's comparison matches the operator view and verify
 the chat charge appears only under the Copilot team. A live chat may incur charges.

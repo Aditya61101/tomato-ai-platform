@@ -6,7 +6,7 @@ import {
   Send,
   ShoppingBag,
 } from "lucide-react";
-import { Button } from "./shared";
+import { Button, CopyButton } from "./shared";
 
 type Order = {
   order_id: string;
@@ -462,7 +462,7 @@ function Support({ token }: { token: string }) {
         )}
         {order.reference && (
           <div className="rounded-xl border p-3 grid gap-2">
-            <p className="text-xs break-all">Reference · {order.reference}</p>
+            <div className="text-xs break-all flex flex-wrap items-center gap-2">Reference · {order.reference}<CopyButton text={order.reference} label="Copy reference" /></div>
             {pending &&
               (expiry > now ? (
                 <>
