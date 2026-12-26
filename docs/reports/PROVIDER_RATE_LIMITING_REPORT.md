@@ -166,3 +166,7 @@ The single pair ran on a workstation also used for regression testing. It shows 
 | Settings and release preflight | `.env.example`, `deploy/.env.production.example`, `compose.yaml`, `compose.benchmark.yaml`, `deploy/check_gateway_settings.py` |
 | Regression coverage | `tests/test_provider_rate_limit.py`, `tests/test_gateway_provider_quota.py`, `tests/test_phase2.py`, `tests/test_evaluations.py`, `tests/test_conversational_gateway_model.py`, `tests/test_production_gateway_settings.py` |
 | Documentation | `README.md`, `ARCHITECTURE.md`, `docs/API_CONTRACTS.md`, `docs/ACCEPTANCE_CRITERIA.md`, `docs/DEPLOYMENT.md`, `docs/AI_USAGE_LOG.md`, this report |
+
+## Production follow-up · 26 December 2026
+
+The operator deployed the quota-enabled revision, temporarily limited Azure and Gemini to one RPM and ran the 16-assertion production sequence. Azure succeeded, the next request skipped Azure and fell back to Gemini, and the third received `provider_quota_exceeded` and Retry-After 58 without any reservation. All 16 assertions passed with two confirmed attempts, 24 tokens, ₹0.008041 confirmed and no outstanding holds. The restrictive configuration was restored, temporary credentials revoked, and conservative production ceilings activated after separate Azure header probes. The distinct public evaluator smoke also passed 6/6 response checks. [Detailed production evidence and explicit remaining verification](FINAL_PRODUCTION_VERIFICATION.md).
