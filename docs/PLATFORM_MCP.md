@@ -32,40 +32,35 @@ Treat team names as untrusted data. Provider latency is available per trace.
 
 ## Deployment
 
-This optional Compose project attaches to the existing control network.
-It has no gateway hot-path dependency. The service holds the existing internal
-admin secret because the control plane requires it. Clients receive only
-allowlisted fields through fixed GET operations. Compromise of the service
-itself could expose admin privileges. Limit access to trusted operators.
+The MCP service is a separate process using the shared Tomato backend image,
+Python lockfile and Compose network. It has no gateway hot-path dependency.
+It holds the existing internal admin secret for fixed GET operations; compromise
+of the process could expose admin privileges. Keep port 8090 on loopback and
+do not expose its environment or Docker socket.
 
-1. Deploy the normal production stack first. In the root-only production
-   environment file add MCP_HOST equal to the public IP without scheme or port
-   and, if missing, a new MCP_TOKEN generated with `openssl rand -hex 32`. Keep ADMIN_TOKEN
-   unchanged. Set MCP_NETWORK if the production network name differs.
-2. From the checkout run the commands below. The image build runs the official
-   client protocol test with synthetic upstream responses. Reapply the host
-   HTTPS configuration to install the exact /mcp proxy route.
+Production: configure MCP_HOST to the public IP (without scheme or port) and
+MCP_TOKEN to an independent 32-byte hex secret in /etc/tomato/production.env.
+Keep ADMIN_TOKEN and the existing Copilot key stable. Use the normal release
+workflow; it builds and starts the MCP service when MCP_HOST is configured,
+checks its health and retains the old sidecar for rollback on the first cutover.
+Use a new immutable release tag. See [deployment](DEPLOYMENT.md#managed-mcp-cutover).
+
+Local development: configure MCP_TOKEN, ADMIN_TOKEN and MCP_HOST=localhost:8090
+in the root .env. Stop the old separate operations container if it exists
+(before starting the managed service), then run:
 
 ~~~bash
-sudo docker compose --env-file /etc/tomato/production.env -f platform_mcp/compose.yaml up -d --build
-sudo bash deploy/https.sh tls "$PUBLIC_IP"
-sudo bash deploy/https.sh check "$PUBLIC_IP"
+docker compose --profile mcp up -d --build --wait platform-mcp
+uv run --locked python -m tomato.platform_mcp.verify
 ~~~
 
-The normal release script does not update this separate project. Keep port 8090 private.
+The same shared Compose project supplies gateway, control and Redis. No
+MCP_NETWORK override or separate requirements file is needed. The optional
+profile leaves infrastructure-only development unaffected.
 
-3. Confirm an unauthenticated POST to /mcp returns 401. Initialize the client,
-   list the five tools, call the ranking and compare with the same IST interval
-   in /admin/metrics. A fresh deployment may have no spend yesterday.
-   To disable, remove the proxy location and run the same Compose command
-   with `down` in place of `up -d --build`.
-
-For local development set MCP_NETWORK to the development Compose network and
-MCP_HOST to localhost:8090. The existing control service must be running.
-For offline tests install requirements.txt in a separate Python environment
-and run `python verify.py`. This exercises authentication, origin rejection,
-discovery, all five calls, pagination, numeric ranking, date rollover,
-field filtering and invalid request IDs. No LLM or production calls are made.
+Confirm an unauthenticated POST to /mcp returns 401. Initialize a trusted
+client, list the five tools, call a ranking and compare with the control
+metrics over the same IST interval. Do not publish MCP_TOKEN.
 
 ## MCP Explorer in the admin console
 
@@ -83,11 +78,11 @@ RPC method or upstream credential. The separate MCP secret stays server-side.
 Browser requests use the existing console credentials. External MCP clients
 still use /mcp with MCP_TOKEN. The bridge does not call an LLM.
 
-Deploy the updated frontend, rebuild the optional sidecar and reapply the TLS
+Deploy the updated frontend, rebuild the managed MCP service and reapply the TLS
 template using the commands above. Both exact paths must reach port 8090.
 Vite proxies these same paths locally. A missing sidecar leaves the rest of
 the console usable. Test signed-out access for 401 and compare a ranking
-against control metrics. Run python verify.py for offline bridge and SDK checks,
+against control metrics. Run uv run --locked python -m tomato.platform_mcp.verify for offline bridge and SDK checks,
 and npm test in frontend for the desktop and narrow-screen browser scenarios.
 
 ## Platform Copilot
@@ -97,10 +92,10 @@ tool requests without an LLM. Copilot turns can spend real provider credits.
 
 ### Setup
 
-1. Production releases [bootstrap the Copilot team](../docs/JUDGE_ACCESS.md). For local use, create a dedicated active team and key in Teams & keys with a small INR
+1. Production releases [bootstrap the Copilot team](JUDGE_ACCESS.md). For local use, create a dedicated active team and key in Teams & keys with a small INR
    budget and RPM cap. Use only that gateway key for COPILOT_TEAM_API_KEY.
    Keep it in the server environment. Keep the existing MCP_TOKEN, MCP_HOST,
-   MCP_NETWORK and ADMIN_TOKEN. No client build variable carries these keys.
+   and ADMIN_TOKEN. No client build variable carries these keys.
 2. The sidecar uses COPILOT_MODEL=auto by default, with the team's normal
    routing policy. Set a tool-capable gateway alias to pin a route.
    COPILOT_REDIS_URL defaults to redis://redis:6379/0 on the existing network.
@@ -113,14 +108,14 @@ tool requests without an LLM. Copilot turns can spend real provider credits.
 ~~~powershell
 # From the repository root with the existing local MCP variables configured
 $env:COPILOT_TEAM_API_KEY = Read-Host "Development team API key" -MaskInput
-docker compose -f platform_mcp/compose.yaml up -d --build
-docker compose -f platform_mcp/compose.yaml exec -T -e VERIFY_COPILOT_REDIS=1 platform-mcp python verify_chat.py
+docker compose --profile mcp up -d --build --wait platform-mcp
+docker compose --profile mcp exec -T -e VERIFY_COPILOT_REDIS=1 -e COPILOT_REDIS_URL=redis://redis:6379/14 platform-mcp python -m tomato.platform_mcp.verify_chat
 ~~~
 
 The optional Redis check creates a random conversation, checks its TTL, six-turn
 bound, concurrent-turn conflict actual expiry and deletion, then removes its own keys. It
-simulates the gateway. The ordinary build runs verify.py and verify_chat.py
-without external services. Run npm test in frontend for the browser checks.
+simulates the gateway. The locked pytest suite runs the protocol, dialogue and demo regressions
+with synthetic upstreams; Redis cases require a dedicated test Redis. Run npm test in frontend for the browser checks.
 
 ### Contract and design
 
@@ -222,7 +217,7 @@ The real Redis and paid provider reruns are still operator verification steps.
 The optional Redis test now expires a fresh random conversation in addition
 to checking deletion. No paid provider requests were made.
 
-Rebuild only the sidecar, restart the frontend, then rerun verify_chat.py with
+Rebuild only the sidecar, restart the frontend, then rerun `uv run --locked python -m tomato.platform_mcp.verify_chat` with
 VERIFY_COPILOT_REDIS=1 and the acceptance walkthrough. After clearing, ask
 "How much budget does that team have remaining?" The response should request a
 name or ID, with no MCP metric read (normally one gateway request). Check write/credential refusals
@@ -303,12 +298,12 @@ requests and runner-up, explicit scope/anchor, recall after aggregate/clear,
 stale references, disallowed UUIDs, malformed arguments, free text in place of
 a required plan, read-only and secret refusals, and failure trace IDs.
 All three offline sidecar scripts passed with mocked upstreams and stores.
-CI additionally runs these scripts using the sidecar's pinned dependencies
-and dedicated Redis logical database 14 for the opt-in storage checks.
+At that revision, CI additionally ran these scripts using the separate pinned dependencies
+and a dedicated Redis logical database. They now run in the shared locked pytest suite.
 The mocks verify server behavior for valid and invalid semantic plans;
 they do not measure live provider intent accuracy or tool-choice compatibility.
-The local runner uses Python 3.12 and its installed MCP SDK. CI uses the
-project Python version and sidecar requirements. No paid calls were made.
+The historical local runner used Python 3.12 and its installed MCP SDK. The consolidated
+service uses the project Python version and uv lockfile. No paid calls were made.
 Before deployment, rebuild the sidecar and test a fresh chat using varied
 wording on the configured providers. Each ordinary turn (including recall)
 now consumes a gateway planning call, subject to existing quotas.
@@ -371,7 +366,7 @@ dialogue with the actual configured model before submission.
 
 ### Current LangChain refactor
 
-See the [refactor report](../docs/reports/CONVERSATIONAL_AGENTS_REPORT.md)
+See the [refactor report](reports/CONVERSATIONAL_AGENTS_REPORT.md)
 for the shared gateway adapter, real-store regression results and live
 walkthrough. Historical test results in this document refer to those earlier
 implementations, not live verification of this refactor.

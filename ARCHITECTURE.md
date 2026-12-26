@@ -12,6 +12,10 @@ flowchart LR
     Edge --> Gateway[Gateway data plane]
     Edge --> Control[Control plane]
     Edge --> Refund[Refund service and mock tools]
+    Host[Host TLS proxy] -->|loopback 8090| MCP[MCP and Copilot service]
+    MCP -->|scoped reads| Control
+    MCP -->|Copilot team key| Gateway
+    MCP --> Redis
     Refund -->|team key| Gateway
     Refund -->|scoped orders and decisions| PG
     Gateway --> Adapters[Async provider adapters]
@@ -159,7 +163,7 @@ The model sees the server-loaded selected order, policy, and recent typed state 
 
 Both the refund service and Platform Copilot use LangChain's async
 `create_agent` with direct-return tools. The shared
-`platform_mcp/gateway_model.py` adapter sends OpenAI-compatible requests
+`tomato/platform_mcp/gateway_model.py` adapter sends OpenAI-compatible requests
 through each application's existing authenticated HTTPX gateway client.
 The model receives bounded semantic context, allowed tool definitions and
 the user message; it never receives provider credentials, administrator tokens
@@ -187,3 +191,7 @@ do not prove semantic correctness. Refusals and clarification also normally
 consume one gateway completion. The trade-off is bounded natural-language
 flexibility instead of brittle English string matching or a second classifier.
 See [conversational agent refactor](docs/reports/CONVERSATIONAL_AGENTS_REPORT.md).
+
+## MCP package and release boundary
+
+MCP Explorer and Platform Copilot now run from `tomato.platform_mcp` with the same uv lockfile and backend image as the other services. The process remains separate; it receives only the existing admin, MCP and Copilot credentials plus Redis and demo configuration. The host proxy and port 8090 remain unchanged. No gateway hot-path, tool contract, database migration or cache change is introduced. See [managed release cutover](docs/DEPLOYMENT.md#managed-mcp-cutover).

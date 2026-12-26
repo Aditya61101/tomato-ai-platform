@@ -212,6 +212,35 @@ services:
       retries: 6
       start_period: 10s
 
+  platform-mcp:
+    <<: *backend
+    profiles: ["mcp"]
+    command: ["uvicorn", "tomato.platform_mcp.server:create_app", "--factory", "--host", "0.0.0.0", "--port", "8090", "--no-access-log", "--limit-concurrency", "24"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      MCP_TOKEN: ${MCP_TOKEN:-}
+      MCP_HOST: ${MCP_HOST:-localhost:8090}
+      COPILOT_TEAM_API_KEY: ${COPILOT_TEAM_API_KEY:-}
+      COPILOT_MODEL: ${COPILOT_MODEL:-auto}
+      ADMIN_DEMO_TEAM_IDS: ${ADMIN_DEMO_TEAM_IDS:-}
+      ADMIN_DEMO_TEAM_ID: ${ADMIN_DEMO_TEAM_ID:-}
+      COPILOT_REDIS_URL: ${COPILOT_REDIS_URL:-redis://redis:6379/0}
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      control:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "python", "-S", "-c", "from http.client import HTTPConnection; c=HTTPConnection('127.0.0.1', 8090, timeout=3); c.request('GET', '/healthz'); raise SystemExit(c.getresponse().status != 200)"]
+
 volumes:
   postgres-data:
   redis-data:

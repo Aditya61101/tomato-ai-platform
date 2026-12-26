@@ -46,8 +46,8 @@ For local development, from the repository root with the core stack already runn
 
 ~~~powershell
 docker compose up -d --build --no-deps control
-docker compose --env-file .env -f platform_mcp/compose.yaml up -d --build --force-recreate
-docker exec -e VERIFY_DEMO_REDIS=1 -e COPILOT_REDIS_URL=redis://redis:6379/14 tomato-operations-platform-mcp-1 python verify_demo.py
+docker compose --profile mcp up -d --build --wait platform-mcp
+docker compose --profile mcp exec -T -e VERIFY_DEMO_REDIS=1 -e COPILOT_REDIS_URL=redis://redis:6379/14 platform-mcp python -m tomato.platform_mcp.verify_demo
 ~~~
 
 Use an isolated test Redis database for verification. Reload Vite and start a new session.
@@ -104,22 +104,20 @@ comparisons provides the most complete walkthrough. No production data is seeded
    separately if restoring from backup. A missing key on retry revokes the prior
    active same-name service key before issuing its replacement. Duplicate team names,
    inactive teams and mismatched bootstrap budgets stop provisioning.
-3. Rebuild the separate operations sidecar and reload the host proxy from the same checkout.
+3. The normal release manages the MCP service. On the first cutover it stops the retained legacy sidecar before binding 8090. Reload the host proxy from the same checkout.
    Keep 8090 on loopback. The host overwrites X-Tomato-Client-IP with the socket peer.
 
 ~~~bash
 cd /opt/tomato
-sudo docker compose --env-file /etc/tomato/production.env -f platform_mcp/compose.yaml up -d --build
 sudo bash deploy/https.sh tls "$PUBLIC_IP"
 sudo bash deploy/https.sh check "$PUBLIC_IP"
 sudo bash deploy/release.sh verify
 ~~~
 
-For local Vite use the [local sidecar setup](../platform_mcp/README.md) with the same
+For local Vite use the [local sidecar setup](PLATFORM_MCP.md) with the same
 team setting and a separate local Copilot team key. Recreate the sidecar after changes.
 To close public access set ADMIN_DEMO_TEAM_IDS to [] and recreate the sidecar. Allow 30 minutes
-before re-enabling the same team if older sessions must expire. Rolling back the core
-stack does not roll back the sidecar.
+before re-enabling the same team if older sessions must expire. The release rollback now includes the managed MCP service. Retain the old sidecar for rollback across the packaging boundary.
 
 ## Access boundaries
 
@@ -143,13 +141,13 @@ used as a team key. Configure evaluator provisioning and refund demo flags separ
 
 ## Verification
 
-The sidecar build runs verify.py, verify_chat.py and verify_demo.py with synthetic
+The shared locked pytest suite runs the protocol, Copilot and demo verifications with synthetic
 upstreams. The last script checks cross-team attempts, session expiry, revocation,
 rate limits, Redis failure and conversation isolation. To exercise real session Lua
 and TTL behavior, run the following in a local test environment with isolated Redis.
 
 ~~~bash
-docker compose -f platform_mcp/compose.yaml exec -T -e VERIFY_DEMO_REDIS=1 platform-mcp python verify_demo.py
+docker compose --profile mcp exec -T -e VERIFY_DEMO_REDIS=1 -e COPILOT_REDIS_URL=redis://redis:6379/14 platform-mcp python -m tomato.platform_mcp.verify_demo
 cd frontend
 npm run build
 npm test -- demo.spec.ts

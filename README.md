@@ -1,6 +1,6 @@
 # Tomato AI Platform
 
-[Platform Copilot setup](platform_mcp/README.md#platform-copilot) · [Read-only MCP tools and deployment guide](platform_mcp/README.md)
+[Platform Copilot setup](docs/PLATFORM_MCP.md#platform-copilot) · [Read-only MCP tools and deployment guide](docs/PLATFORM_MCP.md)
 
 Tomato is an internal multi-provider LLM gateway for 40 product teams. It provides an OpenAI-compatible chat endpoint, a control plane and admin console, and a customer-facing refund demo that uses the gateway for every model call.
 

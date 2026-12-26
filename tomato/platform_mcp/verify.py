@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from server import build, window
+
+from tomato.platform_mcp.server import build, window
 
 TEAM = "a" * 32
 TOKEN = "x" * 40
@@ -70,6 +71,7 @@ async def main():
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client,
     ):
+        assert (await client.get("http://localhost/healthz")).json() == {"status": "ok"}
         assert (await client.post(url)).status_code == 401
         client.headers["Authorization"] = "Bearer " + ADMIN
         assert (await client.post(url)).status_code == 401

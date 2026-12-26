@@ -7,8 +7,9 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from copilot import failure_response, memory_store
 from starlette.responses import JSONResponse, Response
+
+from tomato.platform_mcp.copilot import failure_response, memory_store
 
 PREFIX = "/admin/mcp/demo/"
 TTL = 1800

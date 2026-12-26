@@ -177,3 +177,13 @@ needed. Live planner and provider behavior must still be verified.
 ## Benchmark and submission refinement
 
 The benchmark validates shared Linux boot and monotonic offsets rather than namespace identity; it fails closed on missing or unequal clock evidence. Native fixed-arrival scheduling is opt-in and the default closed-loop workload is unchanged. The 25 December GCP baseline is documented with both workloads and the operator-provided measurements. See [submission compliance audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md) for actual tests, current limitations and release gates. No gateway hot-path or production evaluator settings changed.
+
+## MCP package consolidation
+
+Shared Python 3.13.15/uv lock, package-qualified imports and one backend image
+with separate MCP runtime and unchanged tool/HTTP contracts. The full
+selected non-live suite passed **368 tests** (zero skipped, five paid tests
+deselected) against disposable PostgreSQL 17.12/pgvector 0.8.0 and Redis
+8.0.2. The 18 synthetic release lifecycle tests and actual Compose config
+checks passed. Pinned-image CI and real deployed cutover/browser verification
+remain separate checks. [Report](reports/MCP_CONSOLIDATION_REPORT.md)

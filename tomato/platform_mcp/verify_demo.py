@@ -6,12 +6,12 @@ import os
 from unittest.mock import patch
 from uuid import uuid4
 
-import copilot
-import demo
 import httpx
-from server import build
-from verify import ADMIN, TOKEN
-from verify_chat import Store
+
+from tomato.platform_mcp import copilot, demo
+from tomato.platform_mcp.server import build
+from tomato.platform_mcp.verify import ADMIN, TOKEN
+from tomato.platform_mcp.verify_chat import Store
 
 
 class Sessions(Store):

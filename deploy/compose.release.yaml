@@ -43,6 +43,12 @@ services:
     <<: *release
     profiles: !reset []
 
+  platform-mcp:
+    environment:
+      MCP_HOST: ${MCP_HOST:-}
+    restart: unless-stopped
+    logging: *logging
+
   edge:
     <<: *release
     image: ${TOMATO_EDGE_IMAGE:-tomato-edge:release}

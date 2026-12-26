@@ -14,8 +14,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from platform_mcp.gateway_model import GatewayModelError
 from tomato.db.refund import RefundOrder
+from tomato.platform_mcp.gateway_model import GatewayModelError
 from tomato.refund.agent import InvalidTurn, run
 from tomato.refund.demo import authenticate, create_session
 from tomato.refund.orders import catalog, resolve, seed

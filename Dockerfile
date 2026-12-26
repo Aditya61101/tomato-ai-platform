@@ -8,7 +8,6 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev --no-cache
 ENV PATH="/app/.venv/bin:$PATH"
 COPY tomato ./tomato
-COPY platform_mcp/gateway_model.py ./platform_mcp/gateway_model.py
 COPY alembic.ini ./
 COPY migrations ./migrations
 USER 10001:10001

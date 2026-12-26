@@ -11,10 +11,11 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import httpx
-from gateway_model import GatewayModelError, direct_turn
 from jsonschema import ValidationError, validate
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
+
+from tomato.platform_mcp.gateway_model import GatewayModelError, direct_turn
 
 TTL = 1800
 TOOLS = {

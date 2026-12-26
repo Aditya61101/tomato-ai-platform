@@ -8,8 +8,8 @@ import httpx
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
-from platform_mcp.gateway_model import GatewayModelError, TomatoChatModel, direct_turn
 from tomato.contracts.chat import ChatRequest
+from tomato.platform_mcp.gateway_model import GatewayModelError, TomatoChatModel, direct_turn
 
 PLANS = {
     "read_metric": {

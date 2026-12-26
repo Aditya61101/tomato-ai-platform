@@ -8,6 +8,10 @@ flowchart LR
     Internet -->|443 TLS| Host
     subgraph VM[Ubuntu VM]
       Host -->|127.0.0.1:8088| Edge[Container Nginx and frontend]
+      Host -->|127.0.0.1:8090| MCP[MCP and Copilot]
+      MCP --> Control
+      MCP --> Gateway
+      MCP --> Redis
       Edge --> Gateway[Gateway]
       Edge -->|Admin bearer| Control[Control plane]
       Edge -->|Customer bearer| Refund[Refund service]
@@ -136,3 +140,39 @@ Use unused restore and retained database names. If the second rename fails, rena
 - On a quiet instance temporarily set the provisioning IP limit to one. Confirm the second request from one source IP returns 429 even if it supplies forged `Forwarded`, `X-Forwarded-For` and `X-Tomato-Client-IP` headers. A second source on an independent network should still get one admission. Restore the competition setting afterward.
 - For 502 or 504 responses, check `release.sh status`, the loopback edge and internal health probes. Check port 8088 and the expected Docker network if all clients unexpectedly share one rate bucket. For cap rejections inspect evaluator pricing and the team's durable usage through the admin console. Keep secret values and request content out of diagnostic logs.
 - Monitor disk capacity, database backups, certificate health and provider quotas. The VM, disk, ingress, Redis and PostgreSQL have one active instance each. Host maintenance, disk failure or a full disk can take every service offline. Disk recovery and external certificate access are part of the operator rehearsal.
+
+## Managed MCP cutover
+
+The consolidated backend image contains `tomato.platform_mcp`. The Compose
+`mcp` profile is optional in development. The production release activates it
+when the root-only production environment has MCP_HOST and a separate
+32-byte hex MCP_TOKEN. Keep the existing Copilot team key, Redis URL and demo
+allowlist. An empty MCP_HOST leaves MCP disabled; remove the demo allowlist
+(or set it to []) before intentionally disabling it. Preserve the existing host
+TLS routes to loopback port 8090.
+
+For the first consolidated release, **retain the old tomato-operations
+container and image**. The release script discovers it by its Compose labels,
+stops it during the cutover, and starts the managed service on the same port.
+It does not delete the legacy container or its settings. If rolling back to
+a retained backend image lacking the new module, the release uses the
+retained legacy container; it checks the old unauthenticated MCP response
+(401) instead of the new internal health route. Do not remove that container
+until the pre-consolidation releases are retired. Rolling back to a newer
+consolidated release uses the same image tag for MCP and the other services.
+The normal release verifies the core readiness endpoints and MCP health
+before updating the release marker. No new schema migration is required.
+
+~~~bash
+sudo bash deploy/release.sh deploy "$TAG"
+sudo bash deploy/release.sh status
+sudo bash deploy/release.sh verify
+sudo bash deploy/https.sh check "$PUBLIC_IP"
+~~~
+
+The existing production admin and gateway credentials are not printed.
+After deployment, verify judge login, all five Explorer tools and a bounded
+Copilot conversation. For a fresh setup, use [judge access](JUDGE_ACCESS.md).
+For development, stop the old tomato-operations-platform-mcp-1 container
+if present, then run `docker compose --profile mcp up -d --build --wait platform-mcp`.
+Never remove database or Redis volumes during this cutover.

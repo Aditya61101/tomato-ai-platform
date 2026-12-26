@@ -4,7 +4,7 @@ import json
 import re
 from time import perf_counter
 
-from platform_mcp.gateway_model import GatewayModelError, direct_turn
+from tomato.platform_mcp.gateway_model import GatewayModelError, direct_turn
 from tomato.refund.orders import POLICY, begin_turn, finish, release
 
 TOOLS = {

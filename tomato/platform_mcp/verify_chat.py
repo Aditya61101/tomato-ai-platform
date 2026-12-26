@@ -7,10 +7,11 @@ import re
 from unittest.mock import patch
 from uuid import uuid4
 
-import copilot
 import httpx
-from server import build
-from verify import ADMIN, TOKEN
+
+from tomato.platform_mcp import copilot
+from tomato.platform_mcp.server import build
+from tomato.platform_mcp.verify import ADMIN, TOKEN
 
 
 class Store:

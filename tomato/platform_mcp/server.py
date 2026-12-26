@@ -11,9 +11,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-import demo
 import httpx
-from copilot import chat, failure_response
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
@@ -23,6 +21,9 @@ from pydantic import AwareDatetime, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+
+from tomato.platform_mcp import demo
+from tomato.platform_mcp.copilot import chat, failure_response
 
 IST = timezone(timedelta(hours=5, minutes=30))
 Period = Literal["yesterday", "today", "last_24h", "last_7d"]
@@ -315,6 +316,8 @@ def build(token, admin, host, transport=None, *, scope=None, demo_team=None):
         app.router.lifespan_context = lifespan
 
     async def authenticate(request: Request, call_next):
+        if request.method == "GET" and request.url.path == "/healthz":
+            return JSONResponse({"status": "ok"})
         if demo_team and request.url.path.startswith(demo.PREFIX):
             async with asyncio.timeout(70):
                 return await guest.state.visit(request)

@@ -33,7 +33,7 @@ direction. No paid calls were made.
 | M6 | Prompt registry, immutable versions, promotion, evaluation snapshots and model/version comparisons | [Phase 4](PHASE_4_REPORT.md), [production evidence](PRODUCTION_VERIFICATION.md). |
 | M7 | Asynchronous traces and metrics, ledger-derived spend, team dashboard | [Phase 2](PHASE_2_REPORT.md), [Phase 5B](PHASE_5B_REPORT.md), 1,900/1,900 benchmark traces. |
 | M8 | Refund chat exclusively via gateway; exact order tool names: `get_order`, `get_refund_policy`, `check_refund_eligibility`, `get_refund_status`, `issue_refund`, `escalate_to_human` | [Phase 5A](PHASE_5A_REPORT.md), [LangChain refactor](CONVERSATIONAL_AGENTS_REPORT.md); final live conversational walkthrough pending. |
-| MCP | `get_platform_metrics`, `get_team_spend`, `rank_teams_by_spend`, `get_provider_metrics`, `get_request_trace` | [Sidecar guide](../../platform_mcp/README.md); offline protocol/authorization/dialogue checks passed. |
+| MCP | `get_platform_metrics`, `get_team_spend`, `rank_teams_by_spend`, `get_provider_metrics`, `get_request_trace` | [Sidecar guide](../PLATFORM_MCP.md); offline protocol/authorization/dialogue checks passed. |
 | G2 | Reproducible 50 open streams | 600/600 each sustained workload on GCP, all six p95 results exceed 50 ms. The native CLI faithfully preserves separate workload definitions, but requires operator remeasurement. |
 | Other optional work | Shadow traffic and A/B routing | Explicitly pending; not reported as implemented. |
 

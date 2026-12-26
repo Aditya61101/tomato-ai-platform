@@ -22,6 +22,9 @@ REFUND_KEY = "tmt_123456789abc." + "x" * 43
 def compose_event(args):
     manifest = next(i for i, arg in enumerate(args) if arg.endswith("/compose.release.yaml"))
     action, *command = args[manifest + 1 :]
+    if action == "--profile":
+        profile, action, *command = command
+        assert profile == "mcp"
     if action in {"config", "stop", "build"}:
         return action
     if action == "up":
@@ -33,6 +36,8 @@ def compose_event(args):
             if "--check-heads" in command:
                 return "schema-check"
             return "schema-drift" if command[-2:] == ["alembic", "check"] else "migrate"
+        if "platform-mcp" in command:
+            return "mcp-settings"
         return "gateway-settings" if "gateway" in command else "control-settings"
     if action == "exec":
         _, service, executable, *arguments = command
@@ -54,12 +59,28 @@ def fake_command(exe, args):
             event = compose_event(args)
             tag = os.environ["TOMATO_BACKEND_IMAGE"].split(":")[1] + ":"
         else:
-            if args[2:4] != ["image", "inspect"]:
-                raise AssertionError("Only local image inspection expected.")
-            event = "images"
-            tag = args[4].split(":")[1] + ":"
+            action = args[2]
+            if action == "image":
+                assert args[3] == "inspect"
+                event = "images"
+                tag = args[4].split(":")[1] + ":"
+            elif action == "ps":
+                event = "legacy-discovery"
+            elif action == "run":
+                event = "managed-image"
+                tag = (
+                    next(arg for arg in args if arg.startswith("tomato-platform:")).split(":")[1]
+                    + ":"
+                )
+            elif action in {"start", "stop"}:
+                event = "legacy-" + action
+            else:
+                raise AssertionError(f"Unexpected Docker action {action}")
     elif tool.name == "curl":
-        event = "https-liveness" if args[-1].startswith("https://") else "edge-liveness"
+        if args[-1].endswith(":8090/mcp"):
+            event = "legacy-ready"
+        else:
+            event = "https-liveness" if args[-1].startswith("https://") else "edge-liveness"
     else:
         event = tool.name
     event = tag + event
@@ -68,7 +89,11 @@ def fake_command(exe, args):
     failures = json.loads((tool.parent / "failures").read_text())
     if event in failures:
         return failures[event]
-    if event.endswith("liveness"):
+    if event == "legacy-discovery":
+        print((tool.parent / "legacy").read_text(), end="")
+    elif event == "legacy-ready":
+        print("401", end="")
+    elif event.endswith("liveness"):
         print("ok")
     elif event in {"openssl", "timeout"}:
         print("fixture")
@@ -90,6 +115,7 @@ class ReleaseChecks(unittest.TestCase):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.bin = Path(workspace.name)
+        (self.bin / "legacy").write_text("")
         for command in ("docker", "curl", "openssl", "timeout"):
             shim = self.bin / command
             shim.write_text(
@@ -119,6 +145,54 @@ class ReleaseChecks(unittest.TestCase):
         self.assertNotIn(REFUND_KEY, result.stdout + result.stderr)
         self.assertNotIn(COPILOT_KEY, result.stdout + result.stderr)
         return result, events
+
+    def enable_mcp(self, *, legacy=False):
+        ENV_FILE.write_text(ENV_FILE.read_text().replace("MCP_HOST=\n", "MCP_HOST=8.8.4.4\n"))
+        if legacy:
+            (self.bin / "legacy").write_text("legacy-container\n")
+
+    def test_managed_mcp_cutover_and_readiness(self):
+        self.enable_mcp(legacy=True)
+        result, events = self.run_script("deploy", "candidate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(events.index("candidate:mcp-settings"), events.index("candidate:stop"))
+        self.assertLess(events.index("legacy-stop"), events.index("candidate:start"))
+        self.assertIn("candidate:ready-platform-mcp", events)
+        self.assertNotIn("legacy-start", events)
+        self.assertEqual(MARKER.read_text(), "candidate\n")
+
+    def test_managed_mcp_failure_recovers_legacy_release(self):
+        self.enable_mcp(legacy=True)
+        MARKER.write_text("previous\n")
+        result, events = self.run_script(
+            "deploy",
+            "candidate",
+            failures={"candidate:ready-platform-mcp": 1, "previous:managed-image": 1},
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Recovered previous release previous", result.stderr)
+        self.assertIn("legacy-start", events)
+        self.assertIn("legacy-ready", events)
+        self.assertEqual(MARKER.read_text(), "previous\n")
+
+    def test_managed_mcp_preflight_failure_does_not_stop_previous_release(self):
+        self.enable_mcp(legacy=True)
+        MARKER.write_text("previous\n")
+        result, events = self.run_script(
+            "deploy", "candidate", failures={"candidate:mcp-settings": 1}
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("legacy-stop", events)
+        self.assertNotIn("candidate:stop", events)
+        self.assertEqual(MARKER.read_text(), "previous\n")
+
+    def test_managed_mcp_rollback_includes_readiness(self):
+        self.enable_mcp()
+        MARKER.write_text("current\n")
+        result, events = self.run_script("rollback", "previous")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("previous:ready-platform-mcp", events)
+        self.assertEqual(MARKER.read_text(), "previous\n")
 
     def test_copilot_bootstrap_upgrades_old_env_once(self):
         ENV_FILE.write_text(ENV_FILE.read_text().replace("COPILOT_TEAM_API_KEY=\n", ""))

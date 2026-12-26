@@ -23,6 +23,8 @@ deployment_stage=
 migration_started=false
 previous_tag=
 application_services=(edge refund-agent eval-worker trace-worker gateway control)
+mcp_mode=disabled
+legacy_mcp=
 trap 'on_exit "$?"' EXIT
 
 on_exit() {
@@ -95,7 +97,7 @@ compose() {
         TOMATO_CONTAINER_EVALUATION_GATEWAY_URL=http://gateway:8000 \
         docker --host unix:///var/run/docker.sock compose \
         --project-directory "$root" -p tomato-production --env-file "$env_file" \
-        -f "$root/compose.yaml" -f "$root/deploy/compose.release.yaml" "$@"
+        -f "$root/compose.yaml" -f "$root/deploy/compose.release.yaml" --profile mcp "$@"
 }
 compose config --quiet 2>/dev/null || fail "Invalid production environment or Compose configuration."
 
@@ -113,8 +115,54 @@ check_schema() {
     fi
 }
 
+# Only discover the exact legacy operations service. Retain it (and its image)
+# for rollback across the first consolidated release; never delete its volumes.
+find_legacy_mcp() {
+    local found
+    found=$(docker_local ps -a --filter label=com.docker.compose.project=tomato-operations \
+        --filter label=com.docker.compose.service=platform-mcp --format '{{.ID}}') || return
+    [[ $found != *$'\n'* ]] || fail "Multiple legacy MCP containers found; resolve manually."
+    legacy_mcp=$found
+}
+
+select_mcp_mode() {
+    local status
+    mcp_mode=disabled
+    if ! grep -Eq '^MCP_HOST=.+$' "$env_file"; then
+        # A fresh infrastructure-only deployment may intentionally omit MCP.
+        # Do not silently disable an explicitly configured judge demo.
+        if grep -Eq '^ADMIN_DEMO_TEAM_ID=.+$|^ADMIN_DEMO_TEAM_IDS=.+$' "$env_file" &&
+            ! grep -Eq "^ADMIN_DEMO_TEAM_IDS=('?\[\]'?)$" "$env_file"; then
+            fail "Configure MCP_HOST and MCP_TOKEN before enabling demo teams."
+        fi
+        return 0
+    fi
+    grep -Eq '^MCP_TOKEN=[0-9a-f]{64}$' "$env_file" ||
+        fail "Configure a separate 32-byte hex MCP_TOKEN."
+    if docker_local run --rm --network none --entrypoint /bin/sh "$backend" \
+        -c 'test -f /app/tomato/platform_mcp/server.py'; then
+        mcp_mode=managed
+    else
+        status=$?
+        [[ $status == 1 && -n $legacy_mcp ]] || {
+            echo "MCP is configured but the requested image has no managed MCP service or retained legacy container." >&2
+            return 1
+        }
+        mcp_mode=legacy
+    fi
+}
+
+check_mcp_settings() {
+    [[ $mcp_mode != managed ]] || compose run --rm --no-deps --pull never -T platform-mcp \
+        python -c 'from tomato.platform_mcp.server import create_app; create_app()' \
+        >/dev/null 2>&1
+}
+
 stop_application() {
-    compose stop -t 110 "${application_services[@]}"
+    compose stop -t 110 platform-mcp "${application_services[@]}" || return
+    if [[ -n $legacy_mcp ]]; then
+        docker_local stop -t 110 "$legacy_mcp" >/dev/null || return
+    fi
 }
 
 backup_database() {
@@ -156,10 +204,44 @@ finally:
                 return 1
             }
     done
+    if [[ $mcp_mode == managed ]]; then
+        compose exec -T platform-mcp python -S -c '
+from http.client import HTTPConnection
+c = HTTPConnection("127.0.0.1", 8090, timeout=6)
+try:
+    c.request("GET", "/healthz")
+    raise SystemExit(c.getresponse().status != 200)
+finally:
+    c.close()
+' >/dev/null 2>&1 || {
+            echo "Application readiness failed for platform-mcp." >&2
+            return 1
+        }
+    elif [[ $mcp_mode == legacy ]]; then
+        # Legacy image predates /healthz. Its unauthenticated MCP boundary is 401.
+        local code
+        code=$(curl --noproxy '*' --silent --max-time 10 --output /dev/null \
+            --write-out '%{http_code}' --request POST http://127.0.0.1:8090/mcp) || return
+        [[ $code == 401 ]] || return 1
+    fi
 }
 
 start_application() {
-    compose up -d --no-build --pull never --wait --wait-timeout 240 "$@" || return "$?"
+    local services=("${application_services[@]}")
+    if [[ $mcp_mode == managed ]]; then
+        if [[ -n $legacy_mcp ]]; then
+            docker_local stop -t 110 "$legacy_mcp" >/dev/null || return
+        fi
+        services+=(platform-mcp)
+    else
+        # Never start the new command in an old backend image.
+        compose stop -t 110 platform-mcp || return
+    fi
+    if [[ $mcp_mode == legacy ]]; then
+        docker_local start "$legacy_mcp" >/dev/null || return
+    fi
+    compose up -d --no-build --pull never --wait --wait-timeout 240 "$@" "${services[@]}" ||
+        return "$?"
     verify_application
 }
 
@@ -184,7 +266,7 @@ recover_application() {
             echo "Database compatibility with $previous_tag could not be verified." >&2
         elif ! check_gateway_settings; then
             echo "Production gateway settings could not be verified for $previous_tag." >&2
-        elif start_application --no-deps "${application_services[@]}"; then
+        elif select_mcp_mode && check_mcp_settings && start_application --no-deps; then
             echo "Recovered previous release $previous_tag. The deployment still failed." >&2
             return 0
         else
@@ -204,6 +286,10 @@ recover_application() {
 }
 
 case $action in
+    deploy|rollback|verify|refresh-gateway) find_legacy_mcp ;;
+esac
+
+case $action in
     deploy)
         if ! docker_local image inspect "$backend" >/dev/null 2>&1; then
             compose build gateway
@@ -212,6 +298,8 @@ case $action in
             compose build edge
         fi
         check_gateway_settings
+        select_mcp_mode
+        check_mcp_settings || fail "MCP settings preflight failed."
         compose run --rm --no-deps -T control python -c \
             'from tomato.control.app import ControlSettings; ControlSettings()' \
             >/dev/null 2>&1 || fail "Control-plane settings preflight failed."
@@ -263,6 +351,8 @@ case $action in
         docker_local image inspect "$backend" "$edge" >/dev/null 2>&1 ||
             fail "The requested backend and edge images must exist locally."
         check_gateway_settings
+        select_mcp_mode
+        check_mcp_settings || fail "MCP settings preflight failed."
         compose up -d --wait --wait-timeout 120 db redis
         # Check schema compatibility with the retained image before stopping the running app.
         check_schema ||
@@ -278,6 +368,7 @@ case $action in
         [[ -f $current && $(cat "$current") == "$tag" ]] ||
             fail "Only the current recorded release can refresh its gateway configuration."
         check_gateway_settings
+        select_mcp_mode
         compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 gateway
         verify_application
         ;;
@@ -288,6 +379,7 @@ case $action in
         compose ps
         ;;
     verify)
+        select_mcp_mode
         verify_application
         echo "Application readiness passed."
         ;;

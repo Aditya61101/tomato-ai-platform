@@ -134,6 +134,8 @@ Ordinary clarification, refusals and recalls now cost one gateway completion
 instead of depending on keyword shortcuts; budget/RPM still apply. The model
 is selected by the existing REFUND_MODEL/COPILOT_MODEL settings.
 
+The commands below are historical for the pre-consolidation branch. For the current release use the [managed MCP guide](../PLATFORM_MCP.md).
+
 On a fresh local checkout of the branch, keep the already configured
 development .env, PostgreSQL, Redis and team keys. Rebuild the refund service
 and the MCP sidecar; use the explicitly specified root .env for the sidecar

@@ -172,7 +172,9 @@ Verification used isolated PostgreSQL 16.2 with the refund table created from OR
 ### Conversational agent execution
 
 The customer and Copilot chat HTTP routes and the external MCP tool names
-are unchanged. Both services run a one-completion LangChain direct-return
+are unchanged. The MCP package is now part of `tomato.platform_mcp` and exposes
+a loopback-only service GET /healthz (200, status ok); the host TLS proxy does
+not forward that check to the public MCP service. Both services run a one-completion LangChain direct-return
 agent using the authenticated gateway. Model-selected response reasons and
 scope are not authorization. Gemini opaque tool-call metadata remains
 supported by the shared adapter. Model outputs are schema-validated before
