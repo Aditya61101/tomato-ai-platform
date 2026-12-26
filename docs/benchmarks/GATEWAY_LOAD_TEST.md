@@ -273,3 +273,14 @@ results are recorded in the [integration report](../reports/GATEWAY_INTEGRATION_
 Alternate fresh baseline and corrected-candidate runs, record the commit and
 effective pool configuration, and capture `vmstat 1` plus any failed attempt
 evidence before benchmark-only cleanup. See the [connection reuse report](../reports/GATEWAY_CONNECTION_REUSE_REPORT.md).
+
+### Final paired GCP comparison
+
+The corrected integrated candidate and common baseline were compared in
+20 fresh isolated invocations on the same 2-vCPU GCP VM: five trials per
+build and arrival pattern. All 4,000 sustained streams completed successfully;
+5,000 normal requests including warm-up reconciled with confirmed attempts
+and traces. Median trial gateway-added DONE p95 improved from 2,686.393 to
+2,514.846 ms closed loop and 302.193 to 122.244 ms staggered. The target of
+under 50 ms remains unmet. See the [full paired results, integrity evidence
+and limitations](../reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026).

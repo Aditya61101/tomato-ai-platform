@@ -23,7 +23,7 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | M7 Observability | The dashboard shows request and attempt traces, p50/p95 latency, errors and ledger-derived spend. Backend trace tests use real stores. Browser tests mock the APIs. | Operator verified production dashboard; recheck final release. |
 | M8 Reference refund agent | The LangChain agent retains six named mock-order tools, a local clarification tool, and gateway-only model access. Earlier eight operator live checks passed using Gemini; refactored dialogue requires a new live walkthrough. | Local refactored conversation verified by operator; final production walkthrough pending. |
 | G1 Admin UI | The console manages teams, keys, budgets, policies, prompts, datasets and evaluations. Playwright covers desktop and mobile workflows with mocked APIs. | Operator verified production UI; final incognito/mobile recheck pending. |
-| G2 Load test | GCP: three closed-loop and three staggered sustained trials completed all 1,200 streams, peaking at 50 and 54 respectively. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
+| G2 Load test | GCP final paired comparison: 4,000/4,000 sustained streams across 20 trials; 50 closed-loop and 52–55 staggered peak open streams. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
 | G3 Shadow traffic | Pending. | Later work. |
 
 MCP analytics, Platform Copilot and Hindi PII detection are implemented. A/B routing remains pending.
@@ -34,7 +34,16 @@ Two isolated Docker Desktop trials completed 400/400 mock-backed gateway request
 50 simultaneous open SSE streams. Correlated gateway and mock timing gave **3,641 ms and 4,014 ms p95
 gateway-added latency** through DONE, with provider time excluded. The competition target of p95 under
 50 ms remains unmet. On GCP (2 vCPU), closed-loop trials measured 2,185 / 2,154 / 2,243 ms, and staggered 120 ms arrivals measured 131 / 753 / 173 ms. Each trial reused one team and key and verified durable accounting and asynchronous
-trace delivery. [Methodology and results](docs/benchmarks/GATEWAY_LOAD_TEST.md)
+trace delivery. [Methodology and earlier results](docs/benchmarks/GATEWAY_LOAD_TEST.md)
+
+The final matched GCP comparison of the baseline and integrated four-second
+keepalive candidate completed **4,000/4,000 sustained streams**, plus 1,000
+gateway warm-up requests. All normal requests reconciled with confirmed ledger
+attempts and traces. Median trial gateway-added DONE p95 improved from
+2,686.393 to 2,514.846 ms (closed loop, 6.4%) and 302.193 to 122.244 ms
+(staggered, 59.5%). **The under-50 ms target remains unmet.** These are
+isolated mock-provider measurements, not public/live latency measurements.
+[Final paired results](docs/reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026)
 
 ```powershell
 docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml build gateway

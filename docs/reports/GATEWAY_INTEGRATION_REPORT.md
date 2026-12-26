@@ -69,8 +69,8 @@ the original burst target. Keep the production database and Redis untouched.
 
 The initial integration did not measure combined target-host latency. The
 subsequent operator-provided GCP comparison and diagnostic are recorded below.
-A matched comparison of the corrected defaults against the baseline remains
-open, and the under-50 ms p95 gate has not been met. No paid provider calls,
+The final matched comparison of the corrected defaults is recorded in the last
+section; the under-50 ms p95 objective remains unmet. No paid provider calls,
 production configuration changes or deployment were performed during integration.
 
 ## GCP matched-input comparison and keepalive diagnostic (26 December 2026)
@@ -179,6 +179,129 @@ configuration recorded, and failed-attempt evidence captured before cleanup.
 Both the original closed-loop and staggered workloads must be reported.
 No benchmark requests used a paid provider, and production state was not
 modified by these mock tests.
+
+## Final paired GCP comparison (26 December 2026)
+
+The operator supplied `tomato-final-gateway-comparison.tar.gz` (SHA-256
+`aec1970d533fc58bd38f880432b76d65ee270eaca8ee5e4a1deefcdc461f3023`).
+The final comparison uses the common baseline
+`3022999c53d980231378e33c9adcf551d4702e4f` and corrected candidate
+`a37097004d9aba21b13ad53fe5c68a833f791635` (successful
+[CI run 51939856020](https://github.com/Aditya61101/tomato-ai-platform/actions/runs/51939856020)).
+All 20 individual trial directories contain the exact commit, JSON report,
+driver exit status, logs and host observations. The results were inspected
+from the operator-supplied archive, not rerun by the documenting agent.
+
+### Workload and integrity
+
+Five trials per build and schedule, each in a fresh disposable Compose project
+on the shared 2-vCPU GCP VM with production running separately. Each invocation
+uses one team, 50 gateway warm-up requests, 50 direct warm-up requests, a
+100-request direct-to-mock stage and 200 sustained gateway requests. The
+closed-loop stage maintains 50 in-flight clients; the staggered stage
+schedules independent arrivals every 120 ms. Python 3.13.15, PostgreSQL 17.10,
+pgvector 0.8.2, TLS mock delays (60 ms TTFT, 110 ms ordinary and 2 s sustained
+chunk delay) and the monotonic clock checks match across the reports.
+The candidate reports 100 total / 60 idle provider connections,
+4 s idle expiry and 50 ms bounded drain; the baseline does not report
+the new pool or peer telemetry.
+
+| Normal-path verification | Baseline | Corrected candidate | Total |
+| --- | ---: | ---: | ---: |
+| Trial invocations with exit code 0 | 10/10 | 10/10 | 20/20 |
+| Sustained streams completed | 2,000/2,000 | 2,000/2,000 | 4,000/4,000 |
+| Gateway requests including warm-up | 2,500 | 2,500 | 5,000 |
+| Correlated traces | 2,500 | 2,500 | 5,000 |
+| Confirmed ledger attempts | 2,500 | 2,500 | 5,000 |
+| Confirmed tokens | 145,000 | 145,000 | 290,000 |
+| Simulated confirmed INR | 75.96875 | 75.96875 | 151.9375 |
+| Unexpected fallback / integrity errors | 0 | 0 | 0 |
+| Invalid timing samples | 0 | 0 | 0 |
+| Post-audit pool checkouts / in-flight requests | 0 | 0 | 0 |
+
+All measured normal streams returned the expected model and HTTP 200. The
+normal ledger/trace reconciliation precedes intentional fault injection.
+The fifth closed-loop trial of each build separately passed three resilience
+cases: pre-commit fallback (unconfirmed primary, confirmed secondary),
+committed truncation (unconfirmed) and cancellation (unconfirmed). Each
+reported three correlated traces, zero resilience errors and four attempt
+records across those three scenarios. Those expected holds are not normal-path
+accounting anomalies. The other 18 invocations returned zero failed-attempt
+rows. No provider charges were incurred; the INR above is synthetic ledger
+accounting. Production was not reconfigured or deployed for this comparison.
+
+### Gateway-added latency
+
+All values are in milliseconds. The summary uses the median of the five
+trial-level percentiles (not a percentile pooled across requests). The primary
+metric subtracts the matched mock span from gateway entry-through-DONE;
+it excludes client-side scheduling/networking. See the
+[measurement boundaries](../benchmarks/GATEWAY_LOAD_TEST.md#measurement-boundaries).
+
+| Schedule / build | Trial 1 p95 | Trial 2 p95 | Trial 3 p95 | Trial 4 p95 | Trial 5 p95 | Median p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Closed loop / baseline | 3227.175 | 2674.672 | 2686.393 | 3019.496 | 2359.142 | 2686.393 |
+| Closed loop / candidate | 2549.192 | 2194.779 | 2460.881 | 2514.846 | 2586.952 | 2514.846 |
+| Staggered / baseline | 308.600 | 302.193 | 332.195 | 150.643 | 271.163 | 302.193 |
+| Staggered / candidate | 122.244 | 176.781 | 136.233 | 119.969 | 98.211 | 122.244 |
+
+| Median trial metric | Closed baseline | Closed candidate | Staggered baseline | Staggered candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Gateway-added DONE p50 | 1626.665 | 1418.951 | 76.423 | 59.734 |
+| Gateway-added DONE p95 | 2686.393 | 2514.846 | 302.193 | 122.244 |
+| Gateway-added DONE p99 | 2901.530 | 2657.766 | 404.231 | 160.361 |
+| Gateway-added TTFT p95 | 1967.956 | 1866.717 | 253.621 | 92.028 |
+| Pre-provider p95 | 1964.920 | 1856.262 | 248.520 | 90.333 |
+| Post-provider p95 | 961.131 | 833.226 | 111.994 | 51.419 |
+| Client EOF p95 | 9303.924 | 8778.249 | 6387.720 | 6199.793 |
+| Direct-to-mock client EOF p95 | 961.774 | 938.171 | 1072.959 | 1254.360 |
+
+Candidate median DONE p95 decreases **6.4% under closed-loop traffic** (four
+of five matched trial indices improve) and **59.5% under staggered traffic**
+(all five improve). Closed-loop trial five regresses. The separate pre/post
+percentiles are not additive. Both builds reached peak 50 open streams in
+every closed-loop trial. Staggered peaks were 54/55/54/52/55 for baseline and
+52/53/52/53/52 for candidate. The candidate observed 200 valid upstream calls
+per sustained trial over 51/50/50/50/50 distinct closed-loop peers and
+53/54/52/53/52 staggered peers. This demonstrates retained reuse, not a
+direct count of TLS handshakes or a measured baseline connection reduction.
+
+### Remaining target gap and limitations
+
+| Schedule | Candidate median p95 | Excess over 50 ms | Multiple of 50 ms | Further reduction to 50 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Closed loop | 2514.846 ms | 2464.846 ms | 50.30x | 98.0% |
+| Staggered | 122.244 ms | 72.244 ms | 2.44x | 59.1% |
+| Best staggered trial (not median) | 98.211 ms | 48.211 ms | 1.96x | 49.1% |
+
+**The original under-50 ms p95 objective is unmet in every trial.**
+The percentage reductions are to exactly 50 ms; a strict under-50 ms target
+requires marginally more improvement. Staggered evidence does not replace
+the original closed-loop burst workload.
+
+The one-second host vmstat samples (excluding initial since-boot samples)
+showed mean user+system CPU of approximately 60%/58% (closed baseline/candidate)
+and 59%/57% (staggered). Maximum runnable queues were 18/17 and 14/11,
+respectively, above the two available vCPUs. Mean steal was below 0.2%
+and mean I/O wait below 1%. Even direct mock client EOF varied across
+builds. These observations support intermittent host contention but do
+not isolate CPU scheduling, PostgreSQL commit/lock latency, or the separate
+causal impact of either optimization. The results are synthetic,
+single-team, private-network measurements with co-located dependencies;
+they are not a public HTTPS, live-provider, multi-tenant or production SLO
+measurement.
+
+### Release decision
+
+The matched corrected-candidate correctness and comparison gate is now
+complete: all normal streams and both resilience sets passed without the
+earlier unexpected fallback/hold regression. The integrated optimizations
+show improvement without a changed durable DONE contract. Recommend merging
+after documentation CI succeeds, with the latency target explicitly open.
+Do not defer settlement, weaken accounting, or claim 50 ms compliance to
+force a release. Future latency work should isolate CPU/DB contention and
+repeat both workloads on appropriate hardware. No runtime code or production
+configuration was changed by this documentation follow-up.
 
 ## References
 

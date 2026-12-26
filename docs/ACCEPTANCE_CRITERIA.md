@@ -110,7 +110,7 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 | Mandatory M1–M8 | Local and operator live evidence is recorded above and in the phase reports. Phase 6B covers deployed runtime verification. |
 | Live deployment and incognito check | Previous deployment verified by the operator. Final clean-session check still required; submit the live link and keep it available through the period specified by the competition. [Published rules](https://acciojob.com/aiopen/rules) |
 | Mobile usability | Desktop and mobile Playwright workflows passed with mocked APIs. Repeat over deployed ingress in Phase 6B. |
-| Final load-test results | GCP measured 600/600 closed-loop plus 600/600 staggered sustained streams. Published all six p95 measurements, observed overlap and integrity results. The under-50 ms p95 target remains unmet. [Benchmark report](benchmarks/GATEWAY_LOAD_TEST.md) |
+| Final load-test results | Final GCP comparison measured 4,000/4,000 sustained streams across 20 trials. Published individual p95 measurements, overlap and integrity results. The under-50 ms p95 target remains unmet. [Final benchmark report](reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026) |
 | Walkthrough | Use the [architecture answers](../ARCHITECTURE.md#walkthrough), phase evidence and Phase 6C measurements. |
 
 ## Scoped Copilot follow-up regression
@@ -197,7 +197,7 @@ connections when disabled. Tests cover incomplete HTTP tails after a valid SSE
 terminal, cancellation, and settlement before successful downstream DONE.
 The workspace non-live selection passed 300 tests; 98 real-store cases were
 skipped and five paid tests deselected. Locked CI and matched GCP benchmarks
-remain release gates. The under-50 ms p95 objective remains unmet.
+were evaluated in the final integrated comparison below. The under-50 ms p95 objective remains unmet.
 [Connection reuse report](reports/GATEWAY_CONNECTION_REUSE_REPORT.md)
 
 ## Gateway accounting optimization
@@ -209,7 +209,7 @@ state visible from a separate session before a successful streaming DONE.
 The suite also exercised concurrent team and evaluator budgets, provider
 attempt accounting, cancellation, missing usage, embedding and structured
 repair. See the [accounting report](reports/ACCOUNTING_OPTIMIZATION_REPORT.md)
-for the measured benchmark status. The GCP performance gate remains open.
+for the earlier benchmark status; the final GCP comparison is recorded below.
 
 ## Integrated gateway optimization
 
@@ -218,8 +218,8 @@ accounting contract and successful DONE boundary are unchanged. The integration
 regression extends the separate-session settlement test to real HTTPX provider
 stream tails that stall, fail or exceed the drain budget. See the
 [integration report](reports/GATEWAY_INTEGRATION_REPORT.md) for the combined
-verification status. Matched GCP load tests remain necessary; the under-50 ms
-p95 objective has not been demonstrated on the target host.
+verification status. Matched GCP load tests are complete; the under-50 ms
+p95 objective remains unmet on the target host.
 
 ### Idle keepalive refinement
 
@@ -231,6 +231,17 @@ zero failed-attempt records, with 50 distinct upstream peer connections
 per 200-request trial. The default is now four seconds of idle time, not an
 active stream timeout. The targeted regression checks both reuse within the
 idle lifetime and replacement after expiry with the server connection
-still open. Final paired corrected-candidate GCP measurements and the
-under-50 ms objective remain open.
+still open. Final paired corrected-candidate measurements are complete; the
+under-50 ms objective remains open.
 [Detailed GCP results](reports/GATEWAY_INTEGRATION_REPORT.md#gcp-matched-input-comparison-and-keepalive-diagnostic-26-december-2026)
+
+### Final paired GCP verification
+
+All 20 isolated trials completed successfully (4,000 sustained streams;
+5,000 normal gateway requests including warm-up, reconciled exactly with
+traces and confirmed ledger attempts). Both intentional resilience sets
+passed separately. No unexpected fallbacks or normal accounting anomalies.
+Median trial gateway-added DONE p95 was 2,514.846 ms closed loop and
+122.244 ms staggered for the corrected candidate (6.4% and 59.5% lower
+than baseline). The correctness/comparison gate passes; the under-50 ms
+latency requirement does not. [Final paired benchmark](reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026)
