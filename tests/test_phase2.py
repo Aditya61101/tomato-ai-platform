@@ -835,6 +835,107 @@ async def test_late_settlement_uses_original_budget_window(stack):
         assert current["confirmed_tokens"] == 0 and not current["attempts"]
 
 
+async def test_concurrent_dispatch_and_settlement_have_one_effect(stack):
+    async with stack() as (app, _, _, admin, _, config):
+        team, key, _ = await provision(admin)
+        accounting = Accounting(app.state.resources.sessions, 3)
+        body = ChatRequest.model_validate(PROMPT | {"model": "primary", "max_tokens": 8})
+        candidate = Candidate(config.provider_routes[0], "test", body)
+        reservation_id = uuid4()
+        args = (reservation_id, Principal(UUID(team), UUID(key)), uuid4().hex, 1, candidate)
+        await asyncio.gather(*(accounting.reserve(*args, config.usd_to_inr, 60) for _ in range(2)))
+
+        results = await asyncio.gather(
+            accounting.dispatch(reservation_id),
+            accounting.dispatch(reservation_id),
+            return_exceptions=True,
+        )
+        assert sum(result is None for result in results) == 1
+        assert sum(isinstance(result, AccountingUnavailable) for result in results) == 1
+
+        first, second = await asyncio.gather(
+            accounting.settle(reservation_id, ACTUAL, "success"),
+            accounting.settle(reservation_id, ACTUAL, "success"),
+        )
+        assert first == second and first.actual_tokens == ACTUAL.total_tokens
+        balance = await usage(admin, team)
+        assert balance["reserved_tokens"] == balance["unconfirmed_tokens"] == 0
+        assert balance["confirmed_tokens"] == ACTUAL.total_tokens
+        assert len(balance["attempts"]) == 1
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_dispatch_failure_preserves_recovery_boundary(stack, monkeypatch, committed):
+    async with stack() as (app, _, _, admin, _, config):
+        team, key, _ = await provision(admin)
+        sessions = app.state.resources.sessions
+        accounting = Accounting(sessions, 3)
+        body = ChatRequest.model_validate(PROMPT | {"model": "primary", "max_tokens": 8})
+        candidate = Candidate(config.provider_routes[0], "test", body)
+        reservation_id = uuid4()
+        await accounting.reserve(
+            reservation_id,
+            Principal(UUID(team), UUID(key)),
+            uuid4().hex,
+            1,
+            candidate,
+            config.usd_to_inr,
+            60,
+        )
+        transaction = accounting.transaction
+
+        @asynccontextmanager
+        async def interrupted():
+            async with transaction() as session:
+                yield session
+                if not committed:
+                    raise SQLAlchemyError("injected before commit")
+            raise AccountingUnavailable()
+
+        monkeypatch.setattr(accounting, "transaction", interrupted)
+        with pytest.raises(AccountingUnavailable):
+            await accounting.dispatch(reservation_id)
+
+        restarted = Accounting(sessions, 3)
+        async with restarted.transaction() as session:
+            row = await session.get(UsageReservation, reservation_id)
+            assert row.state == ("dispatched" if committed else "reserved")
+            row.expires_at = await session.scalar(select(func.clock_timestamp()))
+
+        with pytest.raises(AccountingUnavailable):
+            await restarted.dispatch(reservation_id)
+        assert await restarted.recover_expired() == 1
+        assert await restarted.recover_expired() == 0
+        balance = await usage(admin, team)
+        assert balance["reserved_tokens"] == balance["confirmed_tokens"] == 0
+        assert (balance["unconfirmed_tokens"] > 0) == committed
+        assert balance["attempts"][0]["state"] == ("unconfirmed" if committed else "released")
+
+
+async def test_stream_done_follows_settlement_visible_to_another_session(stack):
+    async with stack() as (app, _, _, admin, _, _):
+        team, _, headers = await provision(admin)
+        terminal_writes = 0
+
+        async def observe(scope, receive, send):
+            async def checked_send(message):
+                nonlocal terminal_writes
+                if message.get("body") == b"data: [DONE]\n\n":
+                    balance = await usage(admin, team)
+                    assert balance["confirmed_tokens"] > 0 and balance["reserved_tokens"] == 0
+                    assert balance["attempts"][0]["state"] == "confirmed"
+                    terminal_writes += 1
+                await send(message)
+
+            await app(scope, receive, checked_send)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=observe), base_url="http://tomato.test"
+        ) as client:
+            response = await chat(client, headers, stream=True)
+        assert response.status_code == 200 and terminal_writes == 1
+
+
 async def test_expiry_reconciliation_idempotency_and_tenant_scope(stack):
     async with stack() as (app, _, _, admin, _, config):
         team, key, _ = await provision(admin)

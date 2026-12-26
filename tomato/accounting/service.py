@@ -2,12 +2,12 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, timedelta
+from datetime import timedelta
 from decimal import Decimal, localcontext
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -136,23 +136,47 @@ class Accounting:
             quote.input_tokens, quote.output_tokens, quote.input_price, quote.output_price, fx
         )
         async with self.transaction() as session:
-            team = await session.get(Team, principal.team_id, with_for_update=True)
+            team = (
+                await session.execute(
+                    select(Team.active, Team.budget_tokens, Team.budget_inr, Team.is_evaluator)
+                    .where(Team.id == principal.team_id)
+                    .with_for_update()
+                )
+            ).one_or_none()
             if team is None or not team.active:
                 raise ApiError(401, "invalid_api_key", "A valid team API key is required.")
-            existing = await session.get(UsageReservation, reservation_id)
-            if existing is not None:
-                if (existing.team_id, existing.request_id, existing.attempt) != (
-                    team.id,
+            # Read after taking the team lock so a waiting writer sees the preceding commit.
+            clock = select(func.clock_timestamp().label("now")).cte()
+            month = cast(func.date_trunc("month", func.timezone("UTC", clock.c.now)), Date)
+            now, window_start, owner, existing_request, existing_attempt, window = (
+                await session.execute(
+                    select(
+                        clock.c.now,
+                        month,
+                        UsageReservation.team_id,
+                        UsageReservation.request_id,
+                        UsageReservation.attempt,
+                        TeamUsageWindow,
+                    )
+                    .select_from(clock)
+                    .outerjoin(UsageReservation, UsageReservation.id == reservation_id)
+                    .outerjoin(
+                        TeamUsageWindow,
+                        (TeamUsageWindow.team_id == principal.team_id)
+                        & (TeamUsageWindow.window_start == month),
+                    )
+                )
+            ).one()
+            if owner is not None:
+                if (owner, existing_request, existing_attempt) != (
+                    principal.team_id,
                     request_id,
                     attempt,
                 ):
                     raise AccountingUnavailable()
                 return
-            now = await session.scalar(select(func.clock_timestamp()))
-            month = now.astimezone(UTC).date().replace(day=1)
-            window = await session.get(TeamUsageWindow, (team.id, month))
             if window is None:
-                window = TeamUsageWindow(team_id=team.id, window_start=month)
+                window = TeamUsageWindow(team_id=principal.team_id, window_start=window_start)
                 session.add(window)
                 await session.flush()
             tokens = quote.input_tokens + quote.output_tokens
@@ -196,9 +220,9 @@ class Accounting:
                     id=reservation_id,
                     request_id=request_id,
                     attempt=attempt,
-                    team_id=team.id,
+                    team_id=principal.team_id,
                     key_id=principal.key_id,
-                    window_start=month,
+                    window_start=window_start,
                     provider=quote.provider,
                     route=quote.route,
                     model=quote.model,
@@ -247,24 +271,52 @@ class Accounting:
 
     async def dispatch(self, reservation_id: UUID) -> None:
         async with self.transaction() as session:
-            row = await self.lock_reservation(session, reservation_id)
-            now = await session.scalar(select(func.clock_timestamp()))
-            if row is None or row.state != "reserved" or row.expires_at <= now:
+            if not await self.lock_reservation_team(session, reservation_id):
                 raise AccountingUnavailable()
-            row.state = "dispatched"
+            # Check expiry after the reservation lock is acquired, including after a lock wait.
+            await session.scalar(
+                select(UsageReservation.id)
+                .where(UsageReservation.id == reservation_id)
+                .with_for_update()
+            )
+            dispatched = await session.scalar(
+                update(UsageReservation)
+                .where(
+                    UsageReservation.id == reservation_id,
+                    UsageReservation.state == "reserved",
+                    UsageReservation.expires_at > func.clock_timestamp(),
+                )
+                .values(state="dispatched")
+                .returning(UsageReservation.id)
+            )
+            if dispatched is None:
+                raise AccountingUnavailable()
+
+    async def lock_reservation_team(
+        self, session: AsyncSession, reservation_id: UUID, team_id: UUID | None = None
+    ) -> bool:
+        # Lock only the owning team here. Reservation reads/locks use a later statement snapshot.
+        query = (
+            select(Team.is_evaluator)
+            .join(UsageReservation, UsageReservation.team_id == Team.id)
+            .where(UsageReservation.id == reservation_id)
+            .with_for_update(of=Team)
+        )
+        if team_id is not None:
+            query = query.where(Team.id == team_id)
+        is_evaluator = await session.scalar(query)
+        if is_evaluator is None:
+            return False
+        if is_evaluator:
+            await lock_evaluator_scope(session)
+        return True
 
     async def lock_reservation(
-        self, session: AsyncSession, reservation_id: UUID
+        self, session: AsyncSession, reservation_id: UUID, team_id: UUID | None = None
     ) -> UsageReservation | None:
         # Every writer locks team before reservation/window rows.
-        team_id = await session.scalar(
-            select(UsageReservation.team_id).where(UsageReservation.id == reservation_id)
-        )
-        if team_id is None:
+        if not await self.lock_reservation_team(session, reservation_id, team_id):
             return None
-        team = await session.get(Team, team_id, with_for_update=True)
-        if team.is_evaluator:
-            await lock_evaluator_scope(session)
         return await session.get(UsageReservation, reservation_id, with_for_update=True)
 
     async def settle(
@@ -296,15 +348,7 @@ class Accounting:
         charge_inr: Decimal | None = None,
     ) -> Settlement:
         async with self.transaction() as session:
-            # Filter before locking so a team-scoped request cannot touch another team's state.
-            exists = await session.scalar(
-                select(UsageReservation.id).where(
-                    UsageReservation.id == reservation_id, UsageReservation.team_id == team_id
-                )
-            )
-            if exists is None:
-                raise ApiError(404, "reservation_not_found", "Usage reservation not found.")
-            row = await self.lock_reservation(session, reservation_id)
+            row = await self.lock_reservation(session, reservation_id, team_id)
             if row is None:
                 raise ApiError(404, "reservation_not_found", "Usage reservation not found.")
             if row.state == "confirmed" and row.reserved_inr is None:
@@ -430,24 +474,36 @@ class Accounting:
                 raise ReconciliationConflict()
         if ledger is not None and (ledger.state != "unconfirmed" or state == "unconfirmed"):
             return settlement(row, ledger)
-        window = await session.get(TeamUsageWindow, (row.team_id, row.window_start))
-        with localcontext() as ctx:
-            ctx.prec = 64
-            if row.state in ("reserved", "dispatched"):
-                window.reserved_tokens -= row.tokens
-                window.reserved_inr -= row.reserved_inr or ZERO
-            else:
-                window.unconfirmed_tokens -= row.tokens
-                window.unconfirmed_inr -= row.reserved_inr or ZERO
-            if state == "confirmed":
-                window.confirmed_tokens += usage.total_tokens
-                window.confirmed_inr += charge or ZERO
-            elif state == "unconfirmed":
-                window.unconfirmed_tokens += row.tokens
-                window.unconfirmed_inr += row.reserved_inr or ZERO
-            if row.reserved_inr is None and (state == "released" or charge is not None):
-                window.unpriced_attempts -= 1
-        now = await session.scalar(select(func.clock_timestamp()))
+        window = TeamUsageWindow
+        held_inr = row.reserved_inr or ZERO
+        if row.state in ("reserved", "dispatched"):
+            changes = {
+                window.reserved_tokens: window.reserved_tokens - row.tokens,
+                window.reserved_inr: window.reserved_inr - held_inr,
+            }
+        else:
+            changes = {
+                window.unconfirmed_tokens: window.unconfirmed_tokens - row.tokens,
+                window.unconfirmed_inr: window.unconfirmed_inr - held_inr,
+            }
+        if state == "confirmed":
+            changes[window.confirmed_tokens] = window.confirmed_tokens + usage.total_tokens
+            changes[window.confirmed_inr] = window.confirmed_inr + (charge or ZERO)
+        elif state == "unconfirmed":
+            changes[window.unconfirmed_tokens] = (
+                changes.get(window.unconfirmed_tokens, window.unconfirmed_tokens) + row.tokens
+            )
+            changes[window.unconfirmed_inr] = (
+                changes.get(window.unconfirmed_inr, window.unconfirmed_inr) + held_inr
+            )
+        if row.reserved_inr is None and (state == "released" or charge is not None):
+            changes[window.unpriced_attempts] = window.unpriced_attempts - 1
+        await session.execute(
+            update(window)
+            .where(window.team_id == row.team_id, window.window_start == row.window_start)
+            .values(changes)
+            .execution_options(synchronize_session=False)
+        )
         if ledger is None:
             ledger = UsageLedger(reservation_id=row.id)
             session.add(ledger)
@@ -455,6 +511,12 @@ class Accounting:
         ledger.outcome = outcome
         ledger.prompt_tokens, ledger.completion_tokens, ledger.total_tokens = actual
         ledger.charge_inr = charge
+        # Reconciliation uses the same database instant for both evidence timestamps.
+        now = (
+            await session.scalar(select(func.clock_timestamp()))
+            if evidence_ref is not None
+            else func.clock_timestamp()
+        )
         ledger.settled_at = now
         ledger.evidence_ref = evidence_ref
         ledger.reconciled_at = now if evidence_ref else None
