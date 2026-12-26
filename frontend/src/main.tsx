@@ -33,6 +33,9 @@ import { Button, State } from "./shared";
 import { Teams, Registry } from "./Manage";
 import { Overview, Traces } from "./Overview";
 import { Evaluations } from "./Evaluations";
+import {
+  Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger,
+} from "./components/ui/dialog";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
 const views = [
@@ -45,6 +48,7 @@ const views = [
   ["MCP Explorer", Cable],
   ["Platform Copilot", Bot],
 ] as const;
+const sidebarClass = "h-dvh w-56 flex-col overflow-y-auto bg-[#102f2b] px-5 py-7 text-white";
 function Logo() {
   return (
     <div className="flex gap-2 items-center font-bold tracking-tight text-2xl">
@@ -69,6 +73,51 @@ function Logo() {
     </div>
   );
 }
+function Navigation({ tab, demo, navigate, close, logout }: {
+  tab: number;
+  demo: boolean;
+  navigate: (index: number) => void;
+  close?: () => void;
+  logout: () => void;
+}) {
+  return (
+    <>
+      <Logo />
+      <nav aria-label="Console">
+        {views.map(([name, Icon], i) => (
+          <div key={name}>
+            {(i === 0 || i === 2 || i === 3) && (
+              <div className="category">
+                {i === 0 ? "Monitor" : i === 2 ? "Access" : "Development"}
+              </div>
+            )}
+            <button aria-current={tab === i ? "page" : undefined} onClick={() => navigate(i)}>
+              <Icon size={18} />
+              {demo && i === 2 ? "Teams" : name}
+            </button>
+          </div>
+        ))}
+        <a
+          href="/refund"
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={close}
+          className="flex items-center gap-3 p-3 rounded-lg hover:bg-white/10"
+        >
+          <Headset size={18} />
+          Refund agent ↗
+        </a>
+      </nav>
+      <div className="mt-auto flex gap-3 items-center border-t border-white/15 pt-5">
+        <ShieldCheck size={22} />
+        {demo ? "Demo viewer" : "Administrator"}
+        <button aria-label="Sign out" className="ml-auto" onClick={logout}>
+          <LogOut size={18} />
+        </button>
+      </div>
+    </>
+  );
+}
 function Console({ logout }: { logout: () => void }) {
   const { demo } = useContext(Api);
   const [tab, go] = useState(0),
@@ -81,98 +130,73 @@ function Console({ logout }: { logout: () => void }) {
     team = teams.find((t) => t.id === scope),
     id = team?.id ?? "",
     base = "/teams/" + id;
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const closeOnDesktop = () => {
+      if (desktop.matches) toggle(false);
+    };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
+  const navigation = {
+    tab, demo, logout,
+    navigate: (index: number) => {
+      go(index);
+      toggle(false);
+    },
+  };
   return (
     <div className="layout">
-      {open && (
-        <button
-          className="fixed inset-0 bg-black/40 z-10 lg:hidden"
-          onClick={() => toggle(false)}
-          aria-label="Close navigation"
-        />
-      )}
-      <aside className={open ? "visibleNav" : ""}>
-        <Logo />
-        <button
-          className="absolute top-8 right-4 lg:hidden"
-          onClick={() => toggle(false)}
-          aria-label="Close"
-        >
-          <X />
-        </button>
-        <nav>
-          {views.map(([name, Icon], i) => (
-            <div key={name}>
-              {(i === 0 || i === 2 || i === 3) && (
-                <div className="category">
-                  {i === 0 ? "Monitor" : i === 2 ? "Access" : "Development"}
-                </div>
-              )}
-              <button
-                aria-current={tab === i ? "page" : undefined}
-                onClick={() => {
-                  go(i);
-                  toggle(false);
-                }}
-              >
-                <Icon size={18} />
-                {demo && i === 2 ? "Teams" : name}
-              </button>
-            </div>
-          ))}
-          <a
-            href="/refund"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-3 p-3 rounded-lg hover:bg-white/10"
-          >
-            <Headset size={18} />
-            Refund agent ↗
-          </a>
-        </nav>
-        <div className="mt-auto flex gap-3 items-center border-t border-white/15 pt-5">
-          <ShieldCheck size={22} />
-          {demo ? "Demo viewer" : "Administrator"}
-          <button aria-label="Sign out" className="ml-auto" onClick={logout}>
-            <LogOut size={18} />
-          </button>
-        </div>
+      <aside className={`${sidebarClass} sticky top-0 z-20 hidden lg:flex`}>
+        <Navigation {...navigation} />
       </aside>
       <div className="min-w-0">
         <header>
-          <button
-            className="lg:hidden"
-            aria-label="Menu"
-            onClick={() => toggle(true)}
-          >
-            <Menu />
-          </button>
-          <span className="hidden sm:block">
+          <Dialog open={open} onOpenChange={toggle}>
+            <DialogTrigger asChild>
+              <Button variant="ghost" size="icon" className="lg:hidden" aria-label="Menu">
+                <Menu />
+              </Button>
+            </DialogTrigger>
+            <DialogContent
+              className={`${sidebarClass} top-0 left-0 flex max-w-full translate-x-0 translate-y-0 gap-0 rounded-none border-0 sm:max-w-full`}
+              showCloseButton={false}
+              aria-describedby={undefined}
+            >
+              <DialogTitle className="sr-only">Navigation</DialogTitle>
+              <DialogClose asChild>
+                <Button variant="ghost" size="icon" className="absolute top-7 right-3" aria-label="Close navigation">
+                  <X />
+                </Button>
+              </DialogClose>
+              <Navigation {...navigation} close={() => toggle(false)} />
+            </DialogContent>
+          </Dialog>
+          <span className="hidden sm:block min-w-0">
             AI gateway <span className="mx-2 text-stone-300">/</span>{" "}
             <b>{demo && tab === 2 ? "Teams" : views[tab][0]}</b>
           </span>
 
-          <select
-            aria-label="Team scope"
-            hidden={tab >= 6}
-            className="ml-auto"
-            value={id}
-            onChange={(e) => set(e.target.value)}
-          >
-            <option value="">{demo ? "All demo teams" : "All teams"}</option>
-            {teams.map((t) => (
-              <option value={t.id} key={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-          <Button
-            size="icon"
-            variant="outline"
-            aria-label="Refresh"
-            onClick={() => cache.invalidateQueries()}
-          >
-            <RefreshCw className={busy ? "animate-spin" : ""} />
-          </Button>
+          <div className="ml-auto flex min-w-0 items-center gap-3">
+            {tab < 6 && (
+              <select aria-label="Team scope" value={id} onChange={(e) => set(e.target.value)}>
+                <option value="">{demo ? "All demo teams" : "All teams"}</option>
+                {teams.map((t) => (
+                  <option value={t.id} key={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button
+              size="icon"
+              variant="outline"
+              aria-label="Refresh"
+              onClick={() => cache.invalidateQueries()}
+            >
+              <RefreshCw className={busy ? "animate-spin" : ""} />
+            </Button>
+          </div>
         </header>
         <main key={tab + ":" + id}>
           <div className="flex items-center gap-3 justify-between flex-wrap">
@@ -184,7 +208,7 @@ function Console({ logout }: { logout: () => void }) {
               </span>
             )}
           </div>
-          {demo && <div className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950">
+          {demo && <div className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950 [overflow-wrap:anywhere]">
             Read-only demo · {tab < 6 && team ? team.name : "All demo teams"} · 30-minute session · 20 Copilot questions
           </div>}
           <State q={q} />

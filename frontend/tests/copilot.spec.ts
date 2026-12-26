@@ -49,6 +49,7 @@ test("Copilot keeps one conversation and clears it explicitly", async ({ page })
 
 
 test("Copilot keeps sanitized diagnostics and trace IDs on failed turns", async ({ page, context }) => {
+  await page.setViewportSize({ width: 320, height: 560 });
   const traceId = "a".repeat(32);
   const reference = "b".repeat(32);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -68,6 +69,7 @@ test("Copilot keeps sanitized diagnostics and trace IDs on failed turns", async 
   await page.getByLabel("Administrator token").fill("sample");
   const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
   await click("Sign in");
+  await click("Menu");
   await click("Platform Copilot");
   await page.getByLabel("Question", {exact:true}).fill("Highest spender?");
   await click("Send");
@@ -78,4 +80,47 @@ test("Copilot keeps sanitized diagnostics and trace IDs on failed turns", async 
   await expect(page.getByText("invalid ID", {exact:true})).toHaveCount(0);
   await click("Copy request ID");
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(traceId);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("Copilot keeps earlier messages in view while a response arrives", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 680 });
+  let deliver!: () => void;
+  const pending = new Promise<void>(resolve => { deliver = resolve; });
+  await page.route("**/admin/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/admin/mcp/chat") {
+      const second = route.request().postDataJSON().message === "Second question";
+      if (second) await pending;
+      return route.fulfill({ json: {
+        answer: second ? "Second answer" : "Earlier answer\n".repeat(45),
+        tools: [], gateway_request_ids: [],
+      } });
+    }
+    return route.fulfill({ json: path.endsWith("/teams") ? [] : { requests: 0, providers: [], teams: [], items: [] } });
+  });
+  await page.goto("/");
+  await page.getByLabel("Administrator token").fill("sample");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Platform Copilot" }).click();
+  const question = page.getByRole("textbox", { name: "Question" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const log = page.getByRole("log");
+  await question.fill("First question");
+  await send.click();
+  await expect(log.getByText(/Earlier answer/)).toBeVisible();
+  try {
+    await question.fill("Second question");
+    await send.click();
+    await expect(log.getByText("Checking platform data…")).toBeInViewport();
+    await log.hover();
+    await page.mouse.wheel(0, -2500);
+    await expect(log.getByText("First question")).toBeInViewport();
+  } finally {
+    deliver();
+  }
+  await expect(log.getByText("Second answer")).toBeVisible();
+  await expect(log.getByText("First question")).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(768);
 });

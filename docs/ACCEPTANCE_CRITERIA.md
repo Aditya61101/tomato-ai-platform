@@ -249,6 +249,10 @@ latency requirement does not. [Final paired benchmark](reports/GATEWAY_INTEGRATI
 | Regression and release checks | The final locked Linux run selected 464 tests, with 464 passed, zero failed, zero skipped and five live tests deselected. Development, production and benchmark Compose configuration, the shared image build, release lifecycle and MCP checks passed. |
 | Mock benchmark | Both 50-stream staggered trials completed and reconciled 100 requests, traces and ledger attempts each, including warm-up. The single pair is descriptive and the under-50 ms p95 target remains open. [Measurements and rollout](reports/PROVIDER_RATE_LIMITING_REPORT.md) |
 
+## Final frontend responsiveness
+
+Local Chromium checks verified the administrator and read-only mobile drawers, desktop navigation, console detail views and the refund application from 320px through 1440px. The type check and production build passed. All 24 Playwright cases passed against both the development server and the optimized bundle with mocked APIs. Verification on the production deployment remains pending. [Frontend responsiveness report](reports/FRONTEND_RESPONSIVENESS_REPORT.md)
+
 ## Final operator production acceptance (26 December)
 
 - 16/16 provider RPM/fallback/accounting assertions passed, with two confirmed provider attempts, ₹0.008041 confirmed total and zero reserved/unconfirmed usage.

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { Copy } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -88,8 +88,8 @@ export function Modal({
         if (!v) close();
       }}
     >
-      <DialogContent className="sm:max-w-3xl max-h-[90dvh] overflow-auto">
-        <DialogTitle>{title}</DialogTitle>
+      <DialogContent className="sm:max-w-3xl max-h-[90dvh] overflow-auto p-4 sm:p-6">
+        <DialogTitle className="pr-7">{title}</DialogTitle>
         <DialogDescription className="sr-only">
           Tomato operator controls
         </DialogDescription>
@@ -101,7 +101,7 @@ export function Modal({
 export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [status, setStatus] = useState("");
   useEffect(() => setStatus(""), [text]);
-  return <span className="inline-flex items-center gap-2">
+  return <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-2">
     <Button type="button" size="sm" variant="outline" onClick={async () => {
       try {
         await navigator.clipboard.writeText(text);
@@ -119,6 +119,21 @@ export function Json({ data }: { data: unknown }) {
     <div className="flex justify-end"><CopyButton text={text} label="Copy JSON" /></div>
     <pre>{text}</pre>
   </div>;
+}
+export function useConversationScroll(content: unknown) {
+  const log = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    if (following.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [content]);
+  return {
+    log,
+    followLatest: () => { following.current = true; },
+    trackScroll: ({ currentTarget }: UIEvent<HTMLDivElement>) => {
+      const { scrollHeight, clientHeight, scrollTop } = currentTarget;
+      following.current = scrollHeight - clientHeight - scrollTop <= 16;
+    },
+  };
 }
 export function Editor({ initial }: { initial: unknown }) {
   const [text, setText] = useState(JSON.stringify(initial, null, 2));

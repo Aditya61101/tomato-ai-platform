@@ -6,7 +6,7 @@ import {
   Send,
   ShoppingBag,
 } from "lucide-react";
-import { Button, CopyButton } from "./shared";
+import { Button, CopyButton, useConversationScroll } from "./shared";
 
 type Order = {
   order_id: string;
@@ -92,7 +92,7 @@ export function Refund() {
   return (
     <div className="min-h-screen bg-[#faf7f1]">
       <div className="bg-white border-b">
-        <div className="max-w-5xl mx-auto px-5 py-4 flex items-center gap-3">
+        <div className="max-w-5xl mx-auto px-4 sm:px-5 py-4 flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="text-2xl font-black tracking-tight italic text-primary">
             Tomato
           </span>
@@ -170,9 +170,9 @@ function Support({ token }: { token: string }) {
   const active = useRef<AbortController | null>(null);
   const sequence = useRef(0);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const log = useRef<HTMLDivElement>(null);
   const order = orders.find((o) => o.order_id === selected);
   const thread = threads[selected];
+  const { log, followLatest, trackScroll } = useConversationScroll(thread);
   const entries = thread?.entries ?? [];
   const last = entries.at(-1);
   const expired = last?.status === "failed" && last.error === errors[410];
@@ -187,11 +187,8 @@ function Support({ token }: { token: string }) {
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [pending]);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [selected, entries.length, busy]);
-
   function choose(id: string) {
+    followLatest();
     select(id);
     write("");
     fail("");
@@ -209,6 +206,7 @@ function Support({ token }: { token: string }) {
     wait(action);
     fail("");
     if (entryId !== undefined) {
+      followLatest();
       const entry: Entry = { id: entryId, question, status: "pending" };
       update((previous) => ({
         ...previous,
@@ -346,11 +344,11 @@ function Support({ token }: { token: string }) {
             <button
               key={o.order_id}
               aria-pressed={selected === o.order_id}
-              className="border rounded-xl p-3 text-left min-w-48 aria-pressed:bg-accent aria-pressed:border-teal-700"
+            className="border rounded-xl p-3 text-left w-48 shrink-0 lg:w-full [overflow-wrap:anywhere] aria-pressed:bg-accent aria-pressed:border-teal-700"
               disabled={!!busy}
               onClick={() => choose(o.order_id)}
             >
-              <span className="flex justify-between gap-2 text-xs text-muted-foreground">
+              <span className="flex flex-wrap justify-between gap-1 text-xs text-muted-foreground">
                 {o.order_id}
                 <span className="capitalize">{o.state}</span>
               </span>
@@ -363,7 +361,7 @@ function Support({ token }: { token: string }) {
       <section className="panel grid gap-4">
         <div className="flex items-center gap-3 flex-wrap">
           <ShoppingBag className="text-primary" />
-          <div>
+          <div className="min-w-0">
             <h2>
               {order.item} · {selected}
             </h2>
@@ -382,7 +380,10 @@ function Support({ token }: { token: string }) {
         <div
           ref={log}
           role="log"
-          className="border-y py-4 grid gap-5 max-h-[45vh] overflow-y-auto break-words"
+          aria-label="Conversation"
+          tabIndex={0}
+          onScroll={trackScroll}
+          className="border-y py-4 grid gap-5 max-h-[45dvh] overflow-y-auto overscroll-y-contain break-words"
         >
           {!entries.length && (
             <div className="py-6 text-center">
@@ -395,7 +396,10 @@ function Support({ token }: { token: string }) {
                       key={s}
                       variant="outline"
                       disabled={!!busy}
-                      onClick={() => write(s)}
+                      onClick={() => {
+                        write(s);
+                        composer.current?.focus();
+                      }}
                     >
                       {s}
                     </Button>
