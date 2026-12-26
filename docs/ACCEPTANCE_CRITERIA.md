@@ -187,3 +187,15 @@ deselected) against disposable PostgreSQL 17.12/pgvector 0.8.0 and Redis
 8.0.2. The 18 synthetic release lifecycle tests and actual Compose config
 checks passed. Pinned-image CI and real deployed cutover/browser verification
 remain separate checks. [Report](reports/MCP_CONSOLIDATION_REPORT.md)
+
+## Gateway connection reuse
+
+The verified loopback TLS regression completed 100 streams in two 50-request
+waves over 50 connections. Azure and Gemini also reused a single TLS socket
+for two sequential streams with draining enabled, compared with two
+connections when disabled. Tests cover incomplete HTTP tails after a valid SSE
+terminal, cancellation, and settlement before successful downstream DONE.
+The workspace non-live selection passed 300 tests; 98 real-store cases were
+skipped and five paid tests deselected. Locked CI and matched GCP benchmarks
+remain release gates. The under-50 ms p95 objective remains unmet.
+[Connection reuse report](reports/GATEWAY_CONNECTION_REUSE_REPORT.md)

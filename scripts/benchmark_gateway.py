@@ -219,6 +219,7 @@ def metrics(label, rows, duration, concurrency, mock, gateway):
     successful = [row for row in rows if not row.problems]
     client_intervals = [(row.first, row.done) for row in successful]
     provider_intervals = []
+    upstream_peers = []
     values = {}
     invalid = Counter()
     for row in successful:
@@ -234,6 +235,8 @@ def metrics(label, rows, duration, concurrency, mock, gateway):
             invalid["missing_mock_span"] += 1
         else:
             provider_intervals.append((upstream["contents"][0], upstream["done"]))
+            if upstream.get("peer"):
+                upstream_peers.append(tuple(upstream["peer"]))
             upstream_ttft = upstream["contents"][0] - upstream["start"]
             upstream_total = upstream["done"] - upstream["start"]
             sample |= {"provider_ttft": upstream_ttft, "provider_done": upstream_total}
@@ -281,6 +284,15 @@ def metrics(label, rows, duration, concurrency, mock, gateway):
             sum(end - start for start, end in client_intervals) / 1e9 / duration, 2
         ),
         "peak_mock_streams": peak(provider_intervals),
+        # Distinct successful upstream HTTP connections seen in this scenario.
+        # ASGI peer addresses cannot count failed TLS handshakes or distinguish
+        # a newly opened socket from reuse of a socket from the previous stage.
+        "upstream_connection_observations": len(upstream_peers),
+        "upstream_distinct_connections": (
+            len(set(upstream_peers))
+            if upstream_peers and len(upstream_peers) == len(successful)
+            else None
+        ),
         "problems": problems,
         "invalid_timings": invalid,
         "samples_per_metric": {name: len(samples) for name, samples in values.items()},
@@ -619,6 +631,7 @@ async def run(args):
                     "postgresql": pg_version,
                     "pgvector": pgvector_version,
                     "clock_at_start": clock_at_start,
+                    "provider_pool": state.get("provider_pool"),
                 },
                 "mock": {
                     "ttft_seconds": mock["ttft_delay"],

@@ -176,3 +176,15 @@ Copilot conversation. For a fresh setup, use [judge access](JUDGE_ACCESS.md).
 For development, stop the old tomato-operations-platform-mcp-1 container
 if present, then run `docker compose --profile mcp up -d --build --wait platform-mcp`.
 Never remove database or Redis volumes during this cutover.
+
+## Optional generation transport tuning
+
+The gateway's Compose environment accepts
+`PROVIDER_MAX_CONNECTIONS` (100), `PROVIDER_MAX_KEEPALIVE_CONNECTIONS` (60),
+`PROVIDER_KEEPALIVE_EXPIRY_SECONDS` (30), and `PROVIDER_STREAM_DRAIN_SECONDS`
+(0.05). These settings are per provider, per process. If rolling back only
+the reuse settings, set 100, 20, 5, and 0 respectively in the private
+production environment and recreate the gateway through the normal release
+procedure. Never modify database volumes for this rollback. Complete the
+matched isolated benchmark and regression gates before enabling the candidate
+on the public VM.

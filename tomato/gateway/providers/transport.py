@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
+from ssl import SSLContext
 
 import httpx
 from anyio import CancelScope
@@ -8,6 +9,11 @@ from anyio import CancelScope
 from tomato.contracts.chat import ChatRequest, Completion, CompletionChunk, Usage
 from tomato.gateway.providers.config import GatewaySettings, ProviderName, RouteConfig
 from tomato.gateway.resilience.errors import ProviderError, retry_after_seconds
+
+# Limit optional work after a valid application terminal event. The final
+# transport read can overshoot this byte cap by one received chunk.
+MAX_STREAM_DRAIN_BYTES = 65_536
+DRAIN_DEADLINE_MARGIN_SECONDS = 0.01
 
 SAFETY_CODES = {
     "content_filter",
@@ -150,9 +156,12 @@ class CompatibleProvider:
         name: ProviderName,
         settings: GatewaySettings,
         transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        ssl_context: SSLContext | None = None,
     ):
         self.name = name
         self.deadline = settings.provider_deadline_seconds
+        self.drain_seconds = settings.provider_stream_drain_seconds
         credential = getattr(settings, f"{name}_chat_api_key").get_secret_value()
         endpoint = str(getattr(settings, f"{name}_chat_base_url"))
         headers = (
@@ -168,6 +177,12 @@ class CompatibleProvider:
                 settings.provider_read_timeout_seconds,
                 connect=settings.provider_connect_timeout_seconds,
             ),
+            limits=httpx.Limits(
+                max_connections=settings.provider_max_connections,
+                max_keepalive_connections=settings.provider_max_keepalive_connections,
+                keepalive_expiry=settings.provider_keepalive_expiry_seconds,
+            ),
+            verify=ssl_context if ssl_context is not None else True,
             trust_env=False,
             transport=transport,
         )
@@ -226,11 +241,40 @@ class CompatibleProvider:
                     pass
             raise ProviderError("protocol", usage=usage) from None
 
+    async def drain_stream_tail(
+        self, response: httpx.Response, pieces: AsyncIterator[bytes], deadline: float
+    ) -> None:
+        # Only a complete logical SSE stream reaches here. The original byte
+        # iterator must reach HTTP EOF before HTTPX can reuse the connection.
+        # No extra data is interpreted or forwarded after the terminal event.
+        now = asyncio.get_running_loop().time()
+        if (
+            not self.drain_seconds
+            or deadline - now <= self.drain_seconds + DRAIN_DEADLINE_MARGIN_SECONDS
+            or response.headers.get("content-encoding", "identity").casefold() != "identity"
+        ):
+            return
+        remaining = MAX_STREAM_DRAIN_BYTES
+        try:
+            async with asyncio.timeout_at(now + self.drain_seconds):
+                async for piece in pieces:
+                    remaining -= len(piece)
+                    if remaining <= 0:
+                        return
+        except (TimeoutError, httpx.HTTPError):
+            # A timeout or broken HTTP tail after [DONE] only forfeits reuse.
+            # External cancellation still propagates, and close runs in finally.
+            pass
+
     async def stream(
-        self, request: ChatRequest, route: RouteConfig
+        self, request: ChatRequest, route: RouteConfig, *, deadline: float | None = None
     ) -> AsyncGenerator[CompletionChunk]:
-        deadline = asyncio.get_running_loop().time() + self.deadline
+        provider_deadline = asyncio.get_running_loop().time() + self.deadline
+        deadline = provider_deadline if deadline is None else min(deadline, provider_deadline)
         response = None
+        events = None
+        pieces = None
+        logical_complete = False
         try:
             upstream_request = self.client.build_request(
                 "POST",
@@ -249,12 +293,15 @@ class CompatibleProvider:
 
             finished = False
             tool_indices: dict[int, dict[str, int]] = {}
-            events = sse_events(response.aiter_bytes())
+            pieces = response.aiter_bytes()
+            events = sse_events(pieces)
             while True:
                 # Each timeout scope ends before yielding control to the HTTP response.
                 async with asyncio.timeout_at(deadline):
                     event = await anext(events, None)
                 if event == "[DONE]" and finished:
+                    logical_complete = True
+                    await self.drain_stream_tail(response, pieces, deadline)
                     return
                 if event is None or event == "[DONE]":
                     raise ProviderError("protocol")
@@ -295,7 +342,17 @@ class CompatibleProvider:
         finally:
             if response is not None:
                 with CancelScope(shield=True):
-                    await response.aclose()
+                    try:
+                        if events is not None:
+                            await events.aclose()
+                        if pieces is not None:
+                            await pieces.aclose()
+                    finally:
+                        try:
+                            await response.aclose()
+                        except httpx.HTTPError:
+                            if not logical_complete:
+                                raise
 
     async def aclose(self) -> None:
         await self.client.aclose()

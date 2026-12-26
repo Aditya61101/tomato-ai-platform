@@ -27,3 +27,5 @@
 For each future phase, add the phase or known date, AI tool or model when known, its contribution, human decisions or verification and a link to evidence. Record live verification and independent review when they occur. Keep credentials, raw conversations and customer data out of this log.
 
 | MCP package consolidation | ChatGPT | Consolidated Python packages, dependencies, service lifecycle, pytest coverage and legacy rollback safeguards. | Operator requested a common release and separate runtime while Codex investigates gateway latency. No paid calls or production changes. | [Consolidation report](reports/MCP_CONSOLIDATION_REPORT.md) |
+
+| Gateway connection reuse | ChatGPT | Implemented bounded upstream EOF draining, per-provider HTTP pool configuration and verified loopback TLS regressions. | Operator authorized an independent transport branch while Codex implements accounting optimization. No paid calls; matched GCP benchmark pending. | [Report](reports/GATEWAY_CONNECTION_REUSE_REPORT.md) |

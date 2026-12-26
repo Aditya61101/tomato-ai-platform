@@ -261,8 +261,8 @@ async def test_loopback_client_disconnect_after_commit_marks_trace_cancelled(sta
     finish = asyncio.Event()
 
     class WaitingProvider(FakeProvider):
-        async def stream(self, request, route):
-            source = super().stream(request, route)
+        async def stream(self, request, route, *, deadline=None):
+            source = super().stream(request, route, deadline=deadline)
             try:
                 yield await anext(source)
                 await asyncio.Event().wait()
@@ -695,9 +695,9 @@ async def test_usage_captured_after_retry_without_second_rpm_admission(stack):
 
 async def test_stream_settles_actual_and_truncation_holds_uncertain_usage(stack):
     class Partial(FakeProvider):
-        async def stream(self, request, route):
+        async def stream(self, request, route, *, deadline=None):
             if self.name != "openai":
-                async for frame in super().stream(request, route):
+                async for frame in super().stream(request, route, deadline=deadline):
                     yield frame
                 return
             self.requests.append((request, route))
