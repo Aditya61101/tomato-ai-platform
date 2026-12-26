@@ -2,7 +2,7 @@
 
 [Platform Copilot setup](docs/PLATFORM_MCP.md#platform-copilot) · [Read-only MCP tools and deployment guide](docs/PLATFORM_MCP.md)
 
-Tomato is an internal multi-provider LLM gateway for 40 product teams. It provides an OpenAI-compatible chat endpoint, a control plane and admin console, and a customer-facing refund demo that uses the gateway for every model call.
+Tomato is an internal multi-provider LLM gateway designed for 40 product teams. It provides an OpenAI-compatible chat endpoint, a control plane and admin console, and a customer-facing refund demo that uses the gateway for every model call.
 
 [Architecture](ARCHITECTURE.md) · [API contracts](docs/API_CONTRACTS.md) · [Data model](docs/DATA_MODEL.md) · [ADRs](docs/adr/) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Acceptance criteria](docs/ACCEPTANCE_CRITERIA.md) · [AI usage log](docs/AI_USAGE_LOG.md)
 
@@ -10,24 +10,33 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 
 **Live deployment:** [https://34.93.135.170/](https://34.93.135.170/) — use **Explore live demo** for restricted judge access. No admin credential is published.
 
+## Submission quick start
+
+- **Judge:** open [the live console](https://34.93.135.170/) in incognito and select **Explore live demo**. It is a read-only, 30-minute scoped session; no shared password or admin token is required. Select Refund Intelligence to inspect existing prompts, datasets and evaluations. Use MCP Explorer and Copilot for read-only analytics.
+- **Customer:** open [the refund demo](https://34.93.135.170/refund), choose Asha or Kabir, select an order and chat. Confirm or decline explicitly; every payment is simulated and orders are isolated per demo session.
+- **Automated evaluator:** use the public provider discovery and team provisioning endpoints below; the returned key authenticates gateway requests independently of the judge session.
+- **Local developer:** follow [Local setup](#local-setup), using the checked-in [environment template](.env.example). An operator signs in with their locally generated admin token.
+
+[Final production verification (26 Dec)](docs/reports/FINAL_PRODUCTION_VERIFICATION.md) · [Submission compliance audit](docs/reports/SUBMISSION_COMPLIANCE_AUDIT.md) · [Deployment/rollback runbook](docs/DEPLOYMENT.md) · [Judge access](docs/JUDGE_ACCESS.md)
+
 ## Feature status
 
-| Feature | Implementation and evidence | Remaining work |
+| Feature | Implementation and evidence | Limitations / remaining verification |
 | --- | --- | --- |
-| M1 Gateway and provider interoperability | OpenAI-compatible JSON, SSE and tool replay. Local mocks and [live Azure OpenAI and Gemini checks](docs/reports/PHASE_1_REPORT.md#verification). | Final evaluator and deployed interoperability checks. |
-| M2 Routing, fallback and breaker | Three policies, bounded retry, pre-commit fallback, Redis breaker and chaos hooks. Mock, real Redis and live fallback evidence in Phase 1. | Final evaluator walkthrough. |
-| Provider rate limiting | Optional distributed RPM and estimated TPM shared across gateway replicas, route aliases and Azure embeddings. | [Configuration, verification and rollout](docs/reports/PROVIDER_RATE_LIMITING_REPORT.md) |
-| M3 Budgets and rate limits | RPM, token and INR budgets, durable settlement and reconciliation. Real database/Redis and [operator live accounting evidence](docs/reports/PHASE_2_REPORT.md#verification). | Final evaluator walkthrough. |
-| M4 Semantic cache | Exact-first and pgvector cache with tenant isolation, TTL, threshold, anchor checks and hit-rate metrics. Deterministic tests on real local stores and operator Azure calibration. | Independent review. |
-| M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |
-| M6 Prompt registry and evaluations | Team-scoped prompts, immutable versions and datasets, promotion, background evaluations and verified live Azure OpenAI and Gemini comparisons. | Final evaluator walkthrough. |
-| M7 Observability | The dashboard shows request and attempt traces, p50/p95 latency, errors and ledger-derived spend. Backend trace tests use real stores. Browser tests mock the APIs. | Operator verified production dashboard; recheck final release. |
-| M8 Reference refund agent | The LangChain agent retains six named mock-order tools, a local clarification tool, and gateway-only model access. Earlier eight operator live checks passed using Gemini; refactored dialogue requires a new live walkthrough. | Local refactored conversation verified by operator; final production walkthrough pending. |
-| G1 Admin UI | The console manages teams, keys, budgets, policies, prompts, datasets and evaluations. Playwright covers desktop and mobile workflows with mocked APIs. | Operator verified production UI; final incognito/mobile recheck pending. |
-| G2 Load test | GCP final paired comparison: 4,000/4,000 sustained streams across 20 trials; 50 closed-loop and 52–55 staggered peak open streams. [Results](#streaming-load-test) | Under-50 ms p95 target remains unmet. |
-| G3 Shadow traffic | Pending. | Later work. |
+| M1 Gateway and provider interoperability | OpenAI-compatible JSON, SSE and tool replay; [live Azure OpenAI and Gemini](docs/reports/PHASE_1_REPORT.md#verification); final public evaluator generation and SSE passed. | Optional direct OpenAI adapter tested with mocks; not an enabled production provider. |
+| M2 Routing, fallback and breaker | Three policies, bounded retry, pre-commit fallback, Redis breaker, request-local chaos; final public evaluator fallback passed. | No cross-provider fallback after stream commitment. |
+| Provider rate limiting | Distributed RPM and estimated TPM shared across gateway replicas, route aliases and Azure embeddings; [16/16 live RPM/fallback/accounting checks](docs/reports/FINAL_PRODUCTION_VERIFICATION.md#1-distributed-provider-quota-1616). | TPM and cross-replica concurrency verified offline; upstream capacity can change. |
+| M3 Budgets and rate limits | Key RPM, token and INR budgets, durable settlement and reconciliation; [Phase 2 evidence](docs/reports/PHASE_2_REPORT.md#verification), live quota-denied requests incurred zero reservations. | Final public evaluator trace/ledger inspection pending; unresolved historical usage requires authoritative reconciliation. |
+| M4 Semantic cache | Tenant-scoped exact-first pgvector cache, TTL, calibrated 0.80 threshold, anchor checks, embedding costs and hit-rate metrics. [Production miss/semantic/exact evidence](docs/reports/PRODUCTION_VERIFICATION.md#cache-and-guardrails). | Conservative eligibility prioritizes correctness over recall. No multi-turn semantic caching. |
+| M5 Guardrails | Nested PII redaction including supported Hindi formats, blocked topics, bounded schema validation and one repair. Final blocked-topic check passed. | Pattern coverage and schema subset are bounded; not general-purpose content safety or PII detection. |
+| M6 Prompt registry and evaluations | Immutable team-scoped prompts/datasets, promotion, background evaluation, model/version comparisons; [Phase 4 live results](docs/reports/PHASE_4_REPORT.md#turn-2-live-evaluation). | Production 64-cell run has 46 scored cells; failures remain visible. |
+| M7 Observability | Async request/attempt traces, latency, errors, cache and ledger-derived spend with team filters. Operator desktop walkthrough passed. | Traces are best effort; durable accounting is independent. |
+| M8 Refund agent | LangChain direct-return tools, gateway-only model access, deterministic eligibility and amount, isolation and explicit confirm/decline. Operator verified final production walkthrough. | Mock payments and escalation; probabilistic model interpretation. |
+| G1 Admin UI | React, TypeScript, Tailwind and shadcn/ui console supports team/key management, prompts, datasets, evaluations and restricted judge access. | **Known mobile drawer defect:** backdrop opens without sidebar; fix and final mobile recheck pending. |
+| G2 Load test | GCP final paired comparison: 4,000/4,000 sustained streams across 20 trials; 50 closed-loop and 52–55 staggered peak open streams. [Results](#streaming-load-test) | **Under-50 ms p95 target remains unmet.** |
+| G3 Shadow traffic | Not implemented. | Optional future work. |
 
-MCP analytics, Platform Copilot and Hindi PII detection are implemented. A/B routing remains pending.
+Read-only MCP analytics, Platform Copilot and Hindi PII detection are implemented. A/B routing is not implemented. The public evaluator smoke passed **6/6** checks with both live providers and the one-field provisioning response contract. See [final production evidence and remaining gates](docs/reports/FINAL_PRODUCTION_VERIFICATION.md).
 
 ## Streaming load test
 
@@ -56,7 +65,7 @@ docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml run -
 docker compose --env-file benchmarks/compose.env -f compose.benchmark.yaml down --volumes
 ```
 
-Use separate benchmark volumes and never load production credentials. The GCP data used a temporary diagnostic wrapper with the same arrival pattern; the native CLI is a new repository implementation, not a fresh measured performance result.
+Use separate benchmark volumes and never load production credentials. The documented final GCP comparison used the isolated benchmark CLI and fixed 120 ms staggered arrivals; the final 20 trials are linked above. Do not treat these mock-provider figures as public production latency.
 
 ## Evaluator API and demo access
 
@@ -73,7 +82,7 @@ The separate refund demo opens from the sidebar. Automated tests use the endpoin
 | `GET /api/eval/providers` | Returns exactly `{"providers":[...]}` with sorted, enabled generation provider IDs. |
 | `X-Tomato-Chaos: fail-provider=<name>` | Excludes that provider for one request when evaluator hooks are enabled. |
 
-`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. Production also requires `EVAL_PROVISIONING_ENABLED=true` for team creation. Provisioning is intentionally paused during final hardening; the operator must enable and verify it before automated evaluation. Check the provisioning limits and aggregate budget before opening access. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
+`ENABLE_EVAL_HOOKS=true` enables the unauthenticated evaluator hooks. Expose provisioning on the evaluator ingress. Production also requires `EVAL_PROVISIONING_ENABLED=true` for team creation. The operator enabled bounded provisioning and verified it on 26 December 2026. Verify the effective provisioning limits and aggregate budget before opening access on any other deployment. Keep the hooks disabled on a public demo gateway unless the deployment can bound evaluator access and aggregate paid usage. [Evaluator contracts](docs/API_CONTRACTS.md#mandatory-evaluator-contracts)
 
 The local customer demo is at `/refund`. When `REFUND_DEMO_ENABLED=true`, select Asha or Kabir to create fresh synthetic orders and a temporary customer session. Review the amount and use the separate confirmation or decline control. Only the operator sign-in grants administrative access. [Customer demo verification](docs/reports/PHASE_5B_REPORT.md)
 
@@ -88,7 +97,7 @@ Registered prompts use `POST /v1/prompts/{prompt_identifier}/run` and the same t
 | Azure OpenAI (`primary`) | 16/16 | 15/16 | 1,243 → 847 ms | 0.542725 → 0.683400 |
 | Gemini (`gemini`) | 13/16 | 11/16 | 1,027 → 1,064 ms | 0.0581315 → 0.1156085 |
 
-All 64 requests completed with verified traces and INR 1.399865 in confirmed charges. Retain v1 for this dataset. v2 fell from 29/32 to 26/32 correct across the two models, a 9.375 percentage-point regression, and cost more on both. [Phase 4 live results](docs/reports/PHASE_4_REPORT.md#turn-2-live-evaluation)
+In the earlier Phase 4 live fixture, all 64 requests completed with verified traces and INR 1.399865 in confirmed charges. The later production labelled run was distinct: 64 terminal cells, 46 scored, with failures retained in the comparison. Retain v1 for this dataset. v2 fell from 29/32 to 26/32 correct across the two models, a 9.375 percentage-point regression, and cost more on both. [Phase 4 live results](docs/reports/PHASE_4_REPORT.md#turn-2-live-evaluation)
 
 ## Local setup
 
