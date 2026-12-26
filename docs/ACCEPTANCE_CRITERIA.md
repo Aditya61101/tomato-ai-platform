@@ -187,3 +187,14 @@ deselected) against disposable PostgreSQL 17.12/pgvector 0.8.0 and Redis
 8.0.2. The 18 synthetic release lifecycle tests and actual Compose config
 checks passed. Pinned-image CI and real deployed cutover/browser verification
 remain separate checks. [Report](reports/MCP_CONSOLIDATION_REPORT.md)
+
+## Gateway accounting optimization
+
+The locked non-live suite passed **372 tests** against isolated PostgreSQL,
+pgvector and Redis. New tests verified one winning dispatch, idempotent
+settlement, recovery on both sides of the dispatch commit, and confirmed ledger
+state visible from a separate session before a successful streaming DONE.
+The suite also exercised concurrent team and evaluator budgets, provider
+attempt accounting, cancellation, missing usage, embedding and structured
+repair. See the [accounting report](reports/ACCOUNTING_OPTIMIZATION_REPORT.md)
+for the measured benchmark status. The GCP performance gate remains open.

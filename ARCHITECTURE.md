@@ -104,6 +104,8 @@ sequenceDiagram
 
 Native text and tool SSE can start before provider settlement. On a committed failure the client receives a sanitized error event and EOF. A successful terminal `[DONE]` follows settlement. Structured SSE is buffered until the answer validates. For both JSON and SSE, an eligible cache insert follows ASGI acceptance of the terminal response write. Trace persistence happens after the response and is independent of accounting.
 
+Financial accounting uses three durable transactions per provider attempt. Reservation commits estimated usage before dispatch can authorize the upstream call. Dispatch locks the owning team and reservation, then conditionally advances a live reservation from `reserved` to `dispatched`. Settlement applies PostgreSQL numeric deltas to the original UTC window and writes its ledger evidence before a successful terminal response. Financial writers take the team lock first, the shared advisory lock for evaluator teams second, and then any reservation or usage-window locks. Expired reservations that never crossed dispatch release their holds. Attempts with uncertain delivery remain unconfirmed until reconciled. [Accounting optimization and verification](docs/reports/ACCOUNTING_OPTIMIZATION_REPORT.md)
+
 ## Data model
 
 | Table | Identity and relationships |
