@@ -43,12 +43,19 @@ the existing error and fallback rules.
 | --- | ---: | --- |
 | PROVIDER_MAX_CONNECTIONS | 100 | 1–512 per provider |
 | PROVIDER_MAX_KEEPALIVE_CONNECTIONS | 60 | 0–512, no greater than maximum connections |
-| PROVIDER_KEEPALIVE_EXPIRY_SECONDS | 30 | Greater than zero, at most 120 |
+| PROVIDER_KEEPALIVE_EXPIRY_SECONDS | 4 | Greater than zero, at most 120 |
 | PROVIDER_STREAM_DRAIN_SECONDS | 0.05 | 0–0.25; zero disables drain |
 
 These limits apply per provider, per gateway process. More gateway replicas
 multiply the possible connections. Existing production environments without
-explicit settings receive the Compose defaults. To restore the previous
+explicit settings receive the Compose defaults. The initial 30-second setting
+was shortened after the GCP candidate produced unexpected pre-commit fallbacks
+under closed-loop load. Four seconds is below the benchmark server's five-second
+idle allowance; the [integration report](GATEWAY_INTEGRATION_REPORT.md) records
+the operator's successful diagnostic. This reduces stale-idle-socket race risk
+but does not guarantee that a remote provider cannot close a connection. It
+does not limit active streams. Existing explicit overrides remain authoritative.
+To restore the previous
 transport behavior for an isolated trial, use 100 total, 20 idle, 5 seconds
 expiry, and zero drain. No database migration or credential rotation is needed.
 Do not reduce provider or gateway deadlines as a workaround.
@@ -101,7 +108,7 @@ Run the existing closed-loop and staggered commands using a fresh isolated
 benchmark project for each comparison. For the reference set
 `PROVIDER_MAX_CONNECTIONS=100`, `PROVIDER_MAX_KEEPALIVE_CONNECTIONS=20`,
 `PROVIDER_KEEPALIVE_EXPIRY_SECONDS=5`, and `PROVIDER_STREAM_DRAIN_SECONDS=0`
-before starting Compose. For the candidate use 100, 60, 30, and 0.05.
+before starting Compose. For the corrected candidate use 100, 60, 4, and 0.05.
 Retain the same trial count, mock delays, teams, worker count, host resource
 allocation and benchmark settings. Compare both the gateway-added DONE and
 client EOF percentiles, successful streams, connection observations,

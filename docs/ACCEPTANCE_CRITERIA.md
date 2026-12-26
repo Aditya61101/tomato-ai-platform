@@ -220,3 +220,17 @@ stream tails that stall, fail or exceed the drain budget. See the
 [integration report](reports/GATEWAY_INTEGRATION_REPORT.md) for the combined
 verification status. Matched GCP load tests remain necessary; the under-50 ms
 p95 objective has not been demonstrated on the target host.
+
+### Idle keepalive refinement
+
+The initial GCP 30-second candidate failed the closed-loop normal-path
+integrity gate with three unexpected fallbacks. The four-second diagnostic
+passed 1,000/1,000 sustained streams (1,050/1,050 confirmed normal attempts
+and traces including warm-up), zero holds, zero invalid timing spans and
+zero failed-attempt records, with 50 distinct upstream peer connections
+per 200-request trial. The default is now four seconds of idle time, not an
+active stream timeout. The targeted regression checks both reuse within the
+idle lifetime and replacement after expiry with the server connection
+still open. Final paired corrected-candidate GCP measurements and the
+under-50 ms objective remain open.
+[Detailed GCP results](reports/GATEWAY_INTEGRATION_REPORT.md#gcp-matched-input-comparison-and-keepalive-diagnostic-26-december-2026)

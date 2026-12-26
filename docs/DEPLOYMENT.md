@@ -181,8 +181,12 @@ Never remove database or Redis volumes during this cutover.
 
 The gateway's Compose environment accepts
 `PROVIDER_MAX_CONNECTIONS` (100), `PROVIDER_MAX_KEEPALIVE_CONNECTIONS` (60),
-`PROVIDER_KEEPALIVE_EXPIRY_SECONDS` (30), and `PROVIDER_STREAM_DRAIN_SECONDS`
-(0.05). These settings are per provider, per process. If rolling back only
+`PROVIDER_KEEPALIVE_EXPIRY_SECONDS` (4), and `PROVIDER_STREAM_DRAIN_SECONDS`
+(0.05). These settings are per provider, per process. The four-second idle
+expiry is a conservative default, not an active-stream deadline. If an existing
+private production environment explicitly overrides the former 30-second
+value, update it to 4 or remove the override before release; do not change
+credentials or active-stream timeouts. If rolling back only
 the reuse settings, set 100, 20, 5, and 0 respectively in the private
 production environment and recreate the gateway through the normal release
 procedure. Never modify database volumes for this rollback. Complete the

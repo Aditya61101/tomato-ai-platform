@@ -260,7 +260,7 @@ transport settings, compare fresh isolated benchmark projects with:
 | --- | ---: | ---: |
 | PROVIDER_MAX_CONNECTIONS | 100 | 100 |
 | PROVIDER_MAX_KEEPALIVE_CONNECTIONS | 20 | 60 |
-| PROVIDER_KEEPALIVE_EXPIRY_SECONDS | 5 | 30 |
+| PROVIDER_KEEPALIVE_EXPIRY_SECONDS | 5 | 4 |
 | PROVIDER_STREAM_DRAIN_SECONDS | 0 | 0.05 |
 
 Export these values before Compose starts the gateway. The driver reports
@@ -268,4 +268,8 @@ Export these values before Compose starts the gateway. The driver reports
 successful upstream span matches. Distinct peer connections are a reuse
 indicator, not a count of new TLS handshakes. Compare matched runs with both
 arrival patterns and preserve the existing correctness checks and timing
-definitions. See the [connection reuse report](../reports/GATEWAY_CONNECTION_REUSE_REPORT.md).
+definitions. The original 30-second candidate and the 4-second diagnostic
+results are recorded in the [integration report](../reports/GATEWAY_INTEGRATION_REPORT.md).
+Alternate fresh baseline and corrected-candidate runs, record the commit and
+effective pool configuration, and capture `vmstat 1` plus any failed attempt
+evidence before benchmark-only cleanup. See the [connection reuse report](../reports/GATEWAY_CONNECTION_REUSE_REPORT.md).

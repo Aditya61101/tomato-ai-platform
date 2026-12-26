@@ -133,7 +133,7 @@ def route_config(settings, provider, port, seconds):
         "provider_stream_drain_seconds": seconds,
         "provider_max_connections": 100,
         "provider_max_keepalive_connections": 60,
-        "provider_keepalive_expiry_seconds": 30,
+        "provider_keepalive_expiry_seconds": 4,
     }
     return route, settings.model_copy(update=update)
 
@@ -157,6 +157,25 @@ async def test_verified_tls_reuse(settings, tls_contexts, name, seconds, expecte
                 await collect(provider, route)
                 await collect(provider, route)
                 assert len(connections) == expected_connections
+        finally:
+            await provider.aclose()
+
+
+async def test_idle_connection_expires_before_the_next_request(settings, tls_contexts):
+    # Leave the server connection open so a replacement proves client-side expiry.
+    server_context, client_context = tls_contexts
+    async with tls_upstream(server_context) as (port, connections):
+        route, config = route_config(settings, "gemini", port, 0.25)
+        provider = CompatibleProvider("gemini", config, ssl_context=client_context)
+        try:
+            async with asyncio.timeout(15):
+                await collect(provider, route)
+                await collect(provider, route)
+                assert len(connections) == 1
+                await asyncio.sleep(config.provider_keepalive_expiry_seconds + 0.1)
+                assert not connections[0].is_closing()
+                await collect(provider, route)
+                assert len(connections) == 2
         finally:
             await provider.aclose()
 
@@ -354,7 +373,7 @@ def test_pool_defaults_and_environment(settings, monkeypatch):
     defaults = GatewaySettings(_env_file=None, **base)
     assert defaults.provider_max_connections == 100
     assert defaults.provider_max_keepalive_connections == 60
-    assert defaults.provider_keepalive_expiry_seconds == 30
+    assert defaults.provider_keepalive_expiry_seconds == 4
     assert defaults.provider_stream_drain_seconds == 0.05
     monkeypatch.setenv("PROVIDER_MAX_CONNECTIONS", "25")
     monkeypatch.setenv("PROVIDER_MAX_KEEPALIVE_CONNECTIONS", "12")
