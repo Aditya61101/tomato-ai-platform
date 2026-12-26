@@ -94,3 +94,35 @@ async def test_paced_arrivals_do_not_wait_for_previous_stream(monkeypatch):
     assert arrival["scheduled_requests_per_second"] == 100
     assert arrival["hard_concurrency_cap"] is None
     assert arrival["schedule_lateness_ms"]["p95"] >= 0
+
+
+@pytest.mark.parametrize(
+    ("peers", "expected"),
+    [
+        ([["mock-peer", 1234], ["mock-peer", 1234]], 1),
+        ([["mock-peer", 1234], ["mock-peer", 5678]], 2),
+        ([["mock-peer", 1234], None], None),
+    ],
+)
+def test_distinct_upstream_connections_do_not_change_timing(peers, expected):
+    rows = [
+        bench.Stream(str(i), 0, first=200, done=500, end=600, status=200, request_id=str(i))
+        for i in range(2)
+    ]
+    mock = {
+        "spans": {
+            f"{i}:{bench.PRIMARY}": {
+                "start": 100,
+                "contents": [150, 200, 250],
+                "done": 300,
+                "peer": peer,
+            }
+            for i, peer in enumerate(peers)
+        }
+    }
+    report = bench.metrics("direct", rows, 1.0, 2, mock, None)
+    assert report["successful"] == 2
+    assert report["upstream_distinct_connections"] == expected
+    assert report["upstream_connection_observations"] == sum(peer is not None for peer in peers)
+    assert not report["invalid_timings"]
+    assert report["samples_per_metric"]["client_eof"] == 2

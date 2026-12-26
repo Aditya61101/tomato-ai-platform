@@ -462,7 +462,7 @@ class Execution:
     async def precommit(self, attempt: Attempt) -> PreparedStream:
         candidate = attempt.candidate
         source = self.router.providers[candidate.route.provider].stream(
-            candidate.request, candidate.route
+            candidate.request, candidate.route, deadline=attempt.deadline
         )
         prefix: list[CompletionChunk] = []
         size = 0

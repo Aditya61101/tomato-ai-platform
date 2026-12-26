@@ -6,7 +6,6 @@ import ssl
 from collections import OrderedDict
 from time import monotonic_ns
 
-import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -31,7 +30,12 @@ class StreamMeter:
         if scope["type"] != "http" or scope["path"] not in self.paths:
             await self.app(scope, receive, send)
             return
-        span = {"start": monotonic_ns(), "contents": [], "done": None}
+        span = {
+            "start": monotonic_ns(),
+            "contents": [],
+            "done": None,
+            "peer": scope.get("client"),
+        }
         request_id = None
         self.in_flight += 1
 
@@ -155,14 +159,23 @@ def gateway_app():
     context = ssl.create_default_context(cafile=CERTIFICATE)
 
     def provider(name, settings):
-        return CompatibleProvider(name, settings, httpx.AsyncHTTPTransport(verify=context))
+        return CompatibleProvider(name, settings, ssl_context=context)
 
-    app = create_app(GatewaySettings(_env_file=None), provider_factory=provider)
+    settings = GatewaySettings(_env_file=None)
+    app = create_app(settings, provider_factory=provider)
     meter = StreamMeter(app, {"/v1/chat/completions"}, b"x-request-id")
 
     @app.get("/__benchmark")
     async def gateway_spans():
         engine = app.state.resources.sessions.kw["bind"]
-        return meter.snapshot() | {"pool_checked_out": engine.pool.checkedout()}
+        return meter.snapshot() | {
+            "pool_checked_out": engine.pool.checkedout(),
+            "provider_pool": {
+                "max_connections": settings.provider_max_connections,
+                "max_keepalive_connections": settings.provider_max_keepalive_connections,
+                "keepalive_expiry_seconds": settings.provider_keepalive_expiry_seconds,
+                "stream_drain_seconds": settings.provider_stream_drain_seconds,
+            },
+        }
 
     return meter

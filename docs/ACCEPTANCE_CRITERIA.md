@@ -188,6 +188,18 @@ deselected) against disposable PostgreSQL 17.12/pgvector 0.8.0 and Redis
 checks passed. Pinned-image CI and real deployed cutover/browser verification
 remain separate checks. [Report](reports/MCP_CONSOLIDATION_REPORT.md)
 
+## Gateway connection reuse
+
+The verified loopback TLS regression completed 100 streams in two 50-request
+waves over 50 connections. Azure and Gemini also reused a single TLS socket
+for two sequential streams with draining enabled, compared with two
+connections when disabled. Tests cover incomplete HTTP tails after a valid SSE
+terminal, cancellation, and settlement before successful downstream DONE.
+The workspace non-live selection passed 300 tests; 98 real-store cases were
+skipped and five paid tests deselected. Locked CI and matched GCP benchmarks
+remain release gates. The under-50 ms p95 objective remains unmet.
+[Connection reuse report](reports/GATEWAY_CONNECTION_REUSE_REPORT.md)
+
 ## Gateway accounting optimization
 
 The locked non-live suite passed **372 tests** against isolated PostgreSQL,
@@ -198,3 +210,13 @@ The suite also exercised concurrent team and evaluator budgets, provider
 attempt accounting, cancellation, missing usage, embedding and structured
 repair. See the [accounting report](reports/ACCOUNTING_OPTIMIZATION_REPORT.md)
 for the measured benchmark status. The GCP performance gate remains open.
+
+## Integrated gateway optimization
+
+Both optimizations are present together; the durable three-transaction
+accounting contract and successful DONE boundary are unchanged. The integration
+regression extends the separate-session settlement test to real HTTPX provider
+stream tails that stall, fail or exceed the drain budget. See the
+[integration report](reports/GATEWAY_INTEGRATION_REPORT.md) for the combined
+verification status. Matched GCP load tests remain necessary; the under-50 ms
+p95 objective has not been demonstrated on the target host.

@@ -57,6 +57,10 @@ class GatewaySettings(ServiceSettings):
     provider_connect_timeout_seconds: float = Field(default=5, gt=0, le=60)
     provider_read_timeout_seconds: float = Field(default=20, gt=0, le=120)
     provider_deadline_seconds: float = Field(default=60, gt=0, le=600)
+    provider_max_connections: int = Field(default=100, ge=1, le=512)
+    provider_max_keepalive_connections: int = Field(default=60, ge=0, le=512)
+    provider_keepalive_expiry_seconds: float = Field(default=30, gt=0, le=120)
+    provider_stream_drain_seconds: float = Field(default=0.05, ge=0, le=0.25)
     gateway_deadline_seconds: float = Field(default=75, gt=0, le=600)
     max_provider_attempts: int = Field(default=2, ge=1, le=10)
     max_total_attempts: int = Field(default=4, ge=1, le=20)
@@ -100,6 +104,8 @@ class GatewaySettings(ServiceSettings):
 
     @model_validator(mode="after")
     def validate_routes(self) -> Self:
+        if self.provider_max_keepalive_connections > self.provider_max_connections:
+            raise ValueError("Idle provider connections must fit within the connection pool.")
         if self.retry_initial_seconds > self.retry_max_seconds:
             raise ValueError("The initial retry delay must fit within the backoff limit.")
         if self.azure_openai_chat_base_url is None and self.azure_openai_endpoint is not None:

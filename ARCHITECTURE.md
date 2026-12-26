@@ -104,7 +104,18 @@ sequenceDiagram
 
 Native text and tool SSE can start before provider settlement. On a committed failure the client receives a sanitized error event and EOF. A successful terminal `[DONE]` follows settlement. Structured SSE is buffered until the answer validates. For both JSON and SSE, an eligible cache insert follows ASGI acceptance of the terminal response write. Trace persistence happens after the response and is independent of accounting.
 
+The generation adapter retains a separate bounded HTTP connection pool per
+provider process. After a valid upstream terminal choice and `[DONE]`, it can
+drain the remaining HTTP body within a short time and byte budget to enable
+connection reuse. If the attempt deadline is too close or draining fails, the
+connection is closed without re-dispatching the generation. Settlement still
+precedes successful downstream `[DONE]`. See the
+[connection reuse report](docs/reports/GATEWAY_CONNECTION_REUSE_REPORT.md) for
+verification and limitations.
+
 Financial accounting uses three durable transactions per provider attempt. Reservation commits estimated usage before dispatch can authorize the upstream call. Dispatch locks the owning team and reservation, then conditionally advances a live reservation from `reserved` to `dispatched`. Settlement applies PostgreSQL numeric deltas to the original UTC window and writes its ledger evidence before a successful terminal response. Financial writers take the team lock first, the shared advisory lock for evaluator teams second, and then any reservation or usage-window locks. Expired reservations that never crossed dispatch release their holds. Attempts with uncertain delivery remain unconfirmed until reconciled. [Accounting optimization and verification](docs/reports/ACCOUNTING_OPTIMIZATION_REPORT.md)
+
+The two optimizations are independent: HTTP cleanup can enable connection reuse, while the SQL changes shorten the durable accounting path. Their combined behavior and verification gates are documented in the [gateway integration report](docs/reports/GATEWAY_INTEGRATION_REPORT.md). The three accounting commits and successful DONE boundary are unchanged.
 
 ## Data model
 

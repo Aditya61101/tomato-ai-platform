@@ -351,8 +351,8 @@ async def test_prompt_stream_cancellation_is_traced_once(stack):
     closed = asyncio.Event()
 
     class Slow(FakeProvider):
-        async def stream(self, request, route):
-            source = super().stream(request, route)
+        async def stream(self, request, route, *, deadline=None):
+            source = super().stream(request, route, deadline=deadline)
             try:
                 yield await anext(source)
                 await asyncio.Future()

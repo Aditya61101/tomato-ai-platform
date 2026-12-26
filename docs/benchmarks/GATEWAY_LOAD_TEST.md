@@ -249,3 +249,23 @@ docker compose --env-file benchmarks/compose.env -p tomato-benchmark-staggered -
 
 The unchanged default is closed-loop. Both workloads must be reported separately, including
 unsuccessful trials. Changing the arrival interval or mock duration changes the workload.
+
+### Optional transport comparison
+
+The benchmark gateway uses the same pool configuration as the production
+adapter and reports its effective configuration. To isolate the candidate
+transport settings, compare fresh isolated benchmark projects with:
+
+| Setting | Reference | Candidate |
+| --- | ---: | ---: |
+| PROVIDER_MAX_CONNECTIONS | 100 | 100 |
+| PROVIDER_MAX_KEEPALIVE_CONNECTIONS | 20 | 60 |
+| PROVIDER_KEEPALIVE_EXPIRY_SECONDS | 5 | 30 |
+| PROVIDER_STREAM_DRAIN_SECONDS | 0 | 0.05 |
+
+Export these values before Compose starts the gateway. The driver reports
+`upstream_connection_observations` and `upstream_distinct_connections` for
+successful upstream span matches. Distinct peer connections are a reuse
+indicator, not a count of new TLS handshakes. Compare matched runs with both
+arrival patterns and preserve the existing correctness checks and timing
+definitions. See the [connection reuse report](../reports/GATEWAY_CONNECTION_REUSE_REPORT.md).

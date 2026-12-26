@@ -25,6 +25,8 @@ from tests.conftest import (
 )
 from tests.test_database import ADMIN, ADMIN_AUTH
 from tests.test_gateway import PROMPT
+from tests.test_provider_connection_reuse import USAGE as STREAM_USAGE
+from tests.test_provider_connection_reuse import Tail
 from tomato.accounting.pricing import cost_inr
 from tomato.accounting.service import Accounting, AccountingUnavailable
 from tomato.contracts.chat import ChatRequest, CompletionChunk, Usage
@@ -35,6 +37,7 @@ from tomato.db.phase2 import TeamUsageWindow, Trace, UsageLedger, UsageReservati
 from tomato.gateway.app import create_app as create_gateway
 from tomato.gateway.providers.config import GatewaySettings
 from tomato.gateway.providers.embedding import AzureEmbedding
+from tomato.gateway.providers.transport import CompatibleProvider
 from tomato.gateway.resilience.errors import ProviderError
 from tomato.gateway.routing.candidates import Candidate
 from tomato.observability import publisher, worker
@@ -261,8 +264,8 @@ async def test_loopback_client_disconnect_after_commit_marks_trace_cancelled(sta
     finish = asyncio.Event()
 
     class WaitingProvider(FakeProvider):
-        async def stream(self, request, route):
-            source = super().stream(request, route)
+        async def stream(self, request, route, *, deadline=None):
+            source = super().stream(request, route, deadline=deadline)
             try:
                 yield await anext(source)
                 await asyncio.Event().wait()
@@ -695,9 +698,9 @@ async def test_usage_captured_after_retry_without_second_rpm_admission(stack):
 
 async def test_stream_settles_actual_and_truncation_holds_uncertain_usage(stack):
     class Partial(FakeProvider):
-        async def stream(self, request, route):
+        async def stream(self, request, route, *, deadline=None):
             if self.name != "openai":
-                async for frame in super().stream(request, route):
+                async for frame in super().stream(request, route, deadline=deadline):
                     yield frame
                 return
             self.requests.append((request, route))
@@ -912,8 +915,23 @@ async def test_dispatch_failure_preserves_recovery_boundary(stack, monkeypatch, 
         assert balance["attempts"][0]["state"] == ("unconfirmed" if committed else "released")
 
 
-async def test_stream_done_follows_settlement_visible_to_another_session(stack):
-    async with stack() as (app, _, _, admin, _, _):
+@pytest.mark.parametrize("tail_mode", [None, "slow", "error", "oversize"])
+async def test_stream_done_follows_settlement_visible_to_another_session(
+    stack, settings, tail_mode
+):
+    tail = Tail(tail_mode) if tail_mode is not None else None
+    outbound = []
+
+    async def handle(request):
+        outbound.append(request)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=tail)
+
+    def factory(name):
+        if tail is None:
+            return FakeProvider(name)
+        return CompatibleProvider(name, settings, httpx.MockTransport(handle))
+
+    async with stack(provider_type=factory) as (app, _, _, admin, _, _):
         team, _, headers = await provision(admin)
         terminal_writes = 0
 
@@ -923,7 +941,12 @@ async def test_stream_done_follows_settlement_visible_to_another_session(stack):
                 if message.get("body") == b"data: [DONE]\n\n":
                     balance = await usage(admin, team)
                     assert balance["confirmed_tokens"] > 0 and balance["reserved_tokens"] == 0
+                    assert len(balance["attempts"]) == 1
                     assert balance["attempts"][0]["state"] == "confirmed"
+                    if tail is not None:
+                        assert balance["confirmed_tokens"] == STREAM_USAGE["total_tokens"]
+                        assert balance["unconfirmed_tokens"] == 0
+                        assert tail.closed
                     terminal_writes += 1
                 await send(message)
 
@@ -934,6 +957,10 @@ async def test_stream_done_follows_settlement_visible_to_another_session(stack):
         ) as client:
             response = await chat(client, headers, stream=True)
         assert response.status_code == 200 and terminal_writes == 1
+        if tail is not None:
+            assert len(outbound) == 1
+            assert tail.entered.is_set()
+            assert not tail.read_past_cap
 
 
 async def test_expiry_reconciliation_idempotency_and_tenant_scope(stack):

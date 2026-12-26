@@ -771,8 +771,8 @@ async def test_structured_refusal_is_preserved_and_mixed_tool_content_is_rejecte
 
 async def test_failed_committed_stream_is_never_cached(stack):
     class Partial(FakeProvider):
-        async def stream(self, request, route):
-            source = super().stream(request, route)
+        async def stream(self, request, route, *, deadline=None):
+            source = super().stream(request, route, deadline=deadline)
             try:
                 yield await anext(source)
                 raise ProviderError("transport")

@@ -125,7 +125,7 @@ class FakeProvider:
         )
 
     async def stream(
-        self, request: ChatRequest, route: RouteConfig
+        self, request: ChatRequest, route: RouteConfig, *, deadline: float | None = None
     ) -> AsyncGenerator[CompletionChunk]:
         self.requests.append((request, route))
         for choices, usage in [
