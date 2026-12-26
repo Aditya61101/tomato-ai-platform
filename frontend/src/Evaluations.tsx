@@ -154,7 +154,7 @@ function Results({
   const cells = useList<Cell>(path + "/results", running);
   return (
     <Modal title={"Comparison · " + run.status} close={close}>
-      <div className="flex gap-3">
+      <div className="flex flex-wrap gap-3">
         <Button variant="outline" onClick={() => cache.invalidateQueries()}>
           Refresh results
         </Button>

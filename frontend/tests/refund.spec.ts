@@ -8,9 +8,10 @@ function gate() {
   return { ready, release };
 }
 
-for (const width of [390, 1440])
-  test("Refund flow " + width, async ({ page }) => {
+for (const width of [320, 390, 768, 1024, 1440])
+  test("Refund flow " + width, async ({ page, context }) => {
     await page.setViewportSize({ width, height: 900 });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const order = {
       order_id: "T-201",
       item: "Dosa",
@@ -25,6 +26,14 @@ for (const width of [390, 1440])
       reference: "offer",
       expires_at: new Date(Date.now() + 600000).toISOString(),
     };
+    const reviewOrder = {
+      ...order,
+      order_id: "7fe3e915-d517-4959-9303-6af857f63043",
+      item: "PaneerSpecial".repeat(7),
+      eligibility: "review",
+    };
+    const receipt = "review-40d9ebda-c374-4ee6-af69-b8114ce17292";
+    const decline = width < 1024;
     let turns = 0,
       actions = 0;
     const first = gate(),
@@ -47,10 +56,18 @@ for (const width of [390, 1440])
         });
       }
       expect(r.request().headers().authorization).toBe("Bearer customer");
-      if (path.endsWith("/orders")) return r.fulfill({ json: [order] });
+      if (path.endsWith("/orders")) return r.fulfill({ json: [order, reviewOrder] });
       const body = r.request().postDataJSON();
       if (path.endsWith("/chat")) {
         const turn = turns++;
+        if (turn === 2) {
+          expect(body).toEqual({ order_id: reviewOrder.order_id, message: "Human review" });
+          return r.fulfill({ json: {
+            order: { ...reviewOrder, state: "escalated", reference: receipt },
+            conversation_id: "review-conversation",
+            message: "Escalation recorded.",
+          } });
+        }
         expect(body.conversation_id).toBe(turn ? "cid" : undefined);
         expect(body.message).toBe(
           turn ? "Okay\nproceed" : "My item was missing",
@@ -60,7 +77,7 @@ for (const width of [390, 1440])
           json: {
             order: pending,
             conversation_id: "cid",
-            message: "Offer ready",
+            message: "Offer ready\n" + "Some details about the order.\n".repeat(36),
             tool_events: [{ name: "get_order", status: "ok", latency_ms: 10 }],
             gateway_request_ids: ["abc"],
           },
@@ -68,7 +85,7 @@ for (const width of [390, 1440])
       }
       expect(body).toEqual({ order_id: "T-201", reference: "offer" });
       actions++;
-      const decision = width === 390 ? "decline" : "confirm";
+      const decision = decline ? "decline" : "confirm";
       expect(path).toBe("/refund/" + decision);
       await r.fulfill({
         json: {
@@ -80,11 +97,17 @@ for (const width of [390, 1440])
     const click = (name: string) =>
       page.getByRole("button", { name, exact: true }).click();
     await page.goto("/refund");
+    const fits = async () => {
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+    await fits();
     await page.getByRole("button", { name: /Kabir/ }).click();
     await click("My item was missing");
     const composer = page.getByLabel("Message", { exact: true });
     const send = page.getByRole("button", { name: "Send", exact: true });
     const log = page.getByRole("log");
+    await expect(composer).toBeFocused();
+    await fits();
     try {
       await click("Send");
       await expect(
@@ -114,19 +137,36 @@ for (const width of [390, 1440])
       await expect(composer).toHaveValue("");
       await expect(log.getByText("Checking the order…")).toBeVisible();
       await expect(log.getByText("Offer ready")).toHaveCount(1);
+      await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop))
+        .toBeLessThanOrEqual(1);
+      await log.evaluate(el => { el.scrollTop = 0; });
+      await expect.poll(() => log.evaluate(el => el.scrollTop)).toBe(0);
     } finally {
       second.release();
     }
     await expect(page.getByText("Offer ready")).toHaveCount(2);
+    await expect.poll(() => log.evaluate(el => el.scrollTop)).toBe(0);
     expect(actions).toBe(0);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-    ).toBeLessThanOrEqual(width);
-    await click(width === 390 ? "Decline" : "Confirm refund");
+    await fits();
+    await click(decline ? "Decline" : "Confirm refund");
     await expect(page.getByRole("status").first()).toHaveText(
-      width === 390 ? "declined" : "refunded",
+      decline ? "declined" : "refunded",
     );
     expect(actions).toBe(1);
+    if (!decline) await expect(page.getByText(/Demo refund confirmed for/)).toBeVisible();
+    await page.getByRole("button", { name: new RegExp(reviewOrder.order_id) }).click();
+    await expect(page.getByRole("heading", { name: new RegExp(reviewOrder.order_id) })).toBeVisible();
+    await expect(log.getByText("Offer ready")).toHaveCount(0);
+    await expect(composer).toHaveValue("");
+    await fits();
+    await composer.fill("Human review");
+    await send.click();
+    await expect(page.getByText("Sent for human review. Keep the reference below.")).toBeVisible();
+    await click("Copy reference");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(receipt);
+    await fits();
+    await page.getByRole("button", { name: /T-201/ }).click();
+    await expect(log.getByText("Offer ready")).toHaveCount(2);
     await click("Switch customer");
     await expect(page.getByText("Who needs help?")).toBeVisible();
     expect(admin).toEqual([]);

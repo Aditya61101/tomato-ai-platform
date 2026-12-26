@@ -28,6 +28,8 @@ Evaluations requires a running worker, gateway, active team key, labelled snapsh
 
 Tests intercept /admin and /refund with synthetic responses and exercise desktop and mobile navigation, policy changes and payment confirmation without provider calls. Set `CHROMIUM_PATH` to use a compatible installed executable. Set `PLAYWRIGHT_PORT` to a free port when the local dev server is already using 8080.
 
+Run the navigation tests against the optimized CSS after `npm run build`. In PowerShell, set `$env:PLAYWRIGHT_PREVIEW = "1"` and run `npm test -- navigation.spec.ts`. This serves the built bundle with Vite preview and uses the same mocked API routes.
+
 ## Hosting
 
 Use the [release topology](../README.md#run-the-applications-behind-one-origin) to serve the built apps and proxy their APIs on one origin. The outer TLS ingress must preserve authorization and restrict operator access. Vite's local proxy is for development.

@@ -1,9 +1,9 @@
 import { test, expect } from "@playwright/test";
-for (const width of [1440, 390])
+for (const width of [320, 390, 768, 1024, 1440])
   test("Operator session " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 920 });
     const teams = [
-      "Support",
+      "SupportOperations".repeat(6),
       "Logistics",
       "Merchant success",
       "Search",
@@ -20,6 +20,8 @@ for (const width of [1440, 390])
       confirmed_inr: String([125.37, 94.05, 62.81, 33.92, 14.64][i]),
       requests: 200,
     }));
+    const requestId = "98fe665f-5c7e-4868-8a8f-1cf1fcb05068";
+    const longValue = "sanitized_value_".repeat(80);
     const fixtures: Record<string, unknown> = {
       teams,
       metrics: {
@@ -50,7 +52,7 @@ for (const width of [1440, 390])
       traces: {
         items: teams.map((t, i) => ({
           ...t,
-          request_id: "trace" + i,
+          request_id: i === 0 ? requestId : "trace" + i,
           team_id: t.id,
           route: "primary",
           provider: i % 2 ? "gemini" : "azure_openai",
@@ -59,18 +61,21 @@ for (const width of [1440, 390])
           occurred_at: new Date(Date.now() - i * 20000).toISOString(),
         })),
       },
+      ["traces/" + requestId]: { request_id: requestId, details: longValue },
       "teams/team0/keys": [{ id: "k", active: true, name: "Demo", rpm: 60 }],
       "teams/team0/prompts": {
-        items: [{ id: "p", name: "Refund classifier", production_version: 1 }],
+        items: [{ id: "p", name: "RefundClassifier".repeat(8), production_version: 1 }],
       },
-      "teams/team0/prompts/p/versions": { items: [{ version: 2, id: "v" }] },
+      "teams/team0/prompts/p/versions": { items: [{ version: 2, id: "v", messages: [longValue] }] },
       "teams/team0/datasets": { items: [{ id: "d", name: "Refunds" }] },
+      "teams/team0/datasets/d/snapshots": { items: [{ id: "s", version: 1, case_count: 1 }] },
+      "teams/team0/datasets/d/snapshots/1/cases": { items: [{ identifier: "refund", input: longValue }] },
       "teams/team0/evaluations": {
         items: [
           {
             id: "r",
             team_id: "team0",
-            status: "completed",
+            status: "running",
             spec: { models: ["primary", "gemini"], versions: [1, 2] },
             created_at: new Date().toISOString(),
           },
@@ -94,6 +99,7 @@ for (const width of [1440, 390])
             score_reason: "value_mismatch",
             model: "primary",
             prompt_version: 2,
+            request_id: requestId,
           },
         ],
       },
@@ -103,15 +109,27 @@ for (const width of [1440, 390])
       const path = new URL(route.request().url()).pathname.slice(7);
       await route.fulfill({ json: fixtures[path] ?? { items: [] } });
     });
-    await page.goto("/");
-    await page.getByLabel("Administrator token").fill("sample");
     const click = (name: string) =>
       page.getByRole("button", { name, exact: true }).first().click();
+    const fits = async () => {
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+    const fitsDialog = async () => {
+      await expect.poll(() => page.getByRole("dialog").evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      )).toBeLessThanOrEqual(1);
+    };
+    if (width === 320) {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", { value: undefined });
+      });
+    }
+    await page.goto("/");
+    await page.getByLabel("Administrator token").fill("sample");
+    await fits();
     await click("Sign in");
     await expect(page.getByText("₹330.79")).toBeVisible();
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-    ).toBeLessThanOrEqual(width);
+    await fits();
     if (process.env.SHOTS)
       await page.screenshot({
         path: "/tmp/ui" + width + ".png",
@@ -122,22 +140,46 @@ for (const width of [1440, 390])
       await click(name);
     };
     await click("All traces");
+    await fits();
     await click("Inspect");
+    await expect(page.locator("pre")).toContainText(requestId);
+    if (width === 320) {
+      await click("Copy JSON");
+      await expect(page.getByText(/Clipboard unavailable/)).toBeVisible();
+    }
+    await fitsDialog();
     await click("Close");
     await page.getByLabel("Team scope").selectOption("team0");
     await nav("Teams & keys");
+    await fits();
     await click("Edit");
+    await fitsDialog();
     await click("Close");
     await nav("Prompts");
     await click("Manage");
     await page.getByText("Version 2").click();
     await expect(page.getByText("Promote v2")).toBeVisible();
+    await expect(page.locator("pre")).toContainText(longValue);
+    await fitsDialog();
     await click("Close");
     await nav("Datasets");
     await expect(page.getByText("Refunds")).toBeVisible();
+    await click("Manage");
+    await page.getByText("Version 1 · 1 cases").click();
+    await click("View labelled cases");
+    await expect(page.locator("pre").filter({ hasText: longValue })).toBeVisible();
+    await fitsDialog();
+    await click("Close");
     await nav("Evaluations");
     await click("Compare");
     await expect(page.getByText("value_mismatch")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cancel run" })).toBeVisible();
+    await fitsDialog();
+    await click("Inspect");
+    await expect(page.getByRole("dialog", { name: "Request details" })).toBeVisible();
+    await fitsDialog();
+    await click("Close");
+    await expect(page.getByRole("dialog", { name: "Comparison · running" })).toBeVisible();
     await click("Close");
     await nav("Sign out");
     await expect(page.getByLabel("Administrator token")).toBeVisible();

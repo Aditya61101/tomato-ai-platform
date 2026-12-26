@@ -1,8 +1,8 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { Bot, Send, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Api, ApiError, useRead } from "./api";
-import { Button, Json, CopyButton } from "./shared";
+import { Button, Json, CopyButton, useConversationScroll } from "./shared";
 
 type Reply = {
   answer: string;
@@ -27,17 +27,16 @@ export function Copilot() {
   const [draft, write] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const log = useRef<HTMLDivElement>(null);
+  const { log, followLatest, trackScroll } = useConversationScroll(turns);
   const input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [turns]);
   async function send(text: string) {
     const question = text.trim();
     if (busy || exhausted || !question) return;
+    followLatest();
     const previous = turns.slice(-19);
     setTurns([...previous, { question }]);
     write("");
+    input.current?.focus();
     setError("");
     setBusy(true);
     try {
@@ -55,7 +54,6 @@ export function Copilot() {
     } finally {
       if (api.demo) void cache.invalidateQueries({queryKey:["/session"]});
       setBusy(false);
-      input.current?.focus();
     }
   }
   async function clear() {
@@ -79,7 +77,7 @@ export function Copilot() {
     </div>
     {api.demo && <p role="status" className="text-sm">{quota.data ? `${quota.data.remaining} of ${quota.data.chat_limit} questions remaining` : "Checking session quota…"}</p>}
     {exhausted && <p className="text-sm">All session questions used. Sign out and start a new demo session. Clearing chat does not reset the quota.</p>}
-    <div ref={log} role="log" aria-label="Conversation" className="overflow-y-auto h-[48dvh] space-y-5 py-2">
+    <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={trackScroll} className="overflow-y-auto overscroll-y-contain h-[48dvh] space-y-5 py-2">
       {!turns.length && <div className="max-w-xl mx-auto grid gap-3 py-6">
         <Bot className="text-emerald-800" size={32} />
         <h2>Ask about your gateway</h2>

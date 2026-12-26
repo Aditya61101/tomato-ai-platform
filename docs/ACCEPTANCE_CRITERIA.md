@@ -254,3 +254,7 @@ latency requirement does not. [Final paired benchmark](reports/GATEWAY_INTEGRATI
 | Routing and financial boundaries | Mocked upstreams with real PostgreSQL and Redis verified compatible fallback, pinned evaluation and tool affinity, neutral breaker handling, pre-commit SSE denial, exact and semantic cache paths, repair admission, pre-invocation release and retained quota after invocation. Denied candidates produced zero financial reservations and upstream attempts. |
 | Regression and release checks | The final locked Linux run selected 464 tests, with 464 passed, zero failed, zero skipped and five live tests deselected. Development, production and benchmark Compose configuration, the shared image build, release lifecycle and MCP checks passed. |
 | Mock benchmark | Both 50-stream staggered trials completed and reconciled 100 requests, traces and ledger attempts each, including warm-up. The single pair is descriptive and the under-50 ms p95 target remains open. [Measurements and rollout](reports/PROVIDER_RATE_LIMITING_REPORT.md) |
+
+## Final frontend responsiveness
+
+Local Chromium checks verified the administrator and read-only mobile drawers, desktop navigation, console detail views and the refund application from 320px through 1440px. The type check and production build passed. All 24 Playwright cases passed against both the development server and the optimized bundle with mocked APIs. Verification on the production deployment remains pending. [Frontend responsiveness report](reports/FRONTEND_RESPONSIVENESS_REPORT.md)
