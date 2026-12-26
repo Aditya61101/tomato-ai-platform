@@ -1,10 +1,12 @@
 import hmac
 import json
 from dataclasses import dataclass, field
+from functools import cached_property
 from uuid import UUID
 
 from pydantic import SecretStr
 
+from tomato.accounting.pricing import estimated_input_tokens
 from tomato.contracts.chat import ChatRequest, NamedToolChoice, ToolCall
 from tomato.gateway.providers.config import GatewaySettings, RouteConfig
 from tomato.runtime import ApiError
@@ -12,11 +14,15 @@ from tomato.runtime import ApiError
 AFFINITY = "tomato_route"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Candidate:
     route: RouteConfig
     scope: str
     request: ChatRequest = field(repr=False)
+
+    @cached_property
+    def input_tokens(self) -> int:
+        return estimated_input_tokens(self.request)
 
 
 def signature(pepper: SecretStr, *fields: object) -> str:

@@ -52,6 +52,17 @@ def test_production_accepts_explicit_zero_aggregate_cap(production_environment, 
     main()
 
 
+def test_production_validates_provider_limits_without_echoing_values(
+    production_environment, monkeypatch
+):
+    monkeypatch.setenv("PROVIDER_RATE_LIMITS", '{"gemini":{"rpm":8}}')
+    main()
+    for invalid in ('{"gemini":', '{"gemini":{"rpm":true}}'):
+        monkeypatch.setenv("PROVIDER_RATE_LIMITS", invalid)
+        with pytest.raises(SystemExit, match="^Gateway settings are invalid\\."):
+            main()
+
+
 @pytest.mark.parametrize("hooks", ["true", "false"])
 def test_paused_provisioning_still_requires_evaluator_cap(
     production_environment, monkeypatch, hooks

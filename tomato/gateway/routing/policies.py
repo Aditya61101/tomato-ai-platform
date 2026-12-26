@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from tomato.accounting.pricing import cost_inr, estimated_input_tokens
+from tomato.accounting.pricing import cost_inr
 from tomato.contracts.chat import ChatRequest
 from tomato.contracts.teams import Policy
 from tomato.gateway.providers.config import GatewaySettings
@@ -31,7 +31,7 @@ def rank_candidates(
             )
         conversion = settings.usd_to_inr if route.price_currency == "USD" else Decimal(1)
         return cost_inr(
-            estimated_input_tokens(candidate.request),
+            candidate.input_tokens,
             output,
             route.input_per_million,
             route.output_per_million,

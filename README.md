@@ -16,6 +16,7 @@ Phase reports are available for [Phase 0](docs/reports/PHASE_0_REPORT.md), [Phas
 | --- | --- | --- |
 | M1 Gateway and provider interoperability | OpenAI-compatible JSON, SSE and tool replay. Local mocks and [live Azure OpenAI and Gemini checks](docs/reports/PHASE_1_REPORT.md#verification). | Final evaluator and deployed interoperability checks. |
 | M2 Routing, fallback and breaker | Three policies, bounded retry, pre-commit fallback, Redis breaker and chaos hooks. Mock, real Redis and live fallback evidence in Phase 1. | Final evaluator walkthrough. |
+| Provider rate limiting | Optional distributed RPM and estimated TPM shared across gateway replicas, route aliases and Azure embeddings. | [Configuration, verification and rollout](docs/reports/PROVIDER_RATE_LIMITING_REPORT.md) |
 | M3 Budgets and rate limits | RPM, token and INR budgets, durable settlement and reconciliation. Real database/Redis and [operator live accounting evidence](docs/reports/PHASE_2_REPORT.md#verification). | Final evaluator walkthrough. |
 | M4 Semantic cache | Exact-first and pgvector cache with tenant isolation, TTL, threshold, anchor checks and hit-rate metrics. Deterministic tests on real local stores and operator Azure calibration. | Independent review. |
 | M5 Guardrails | Nested PII redaction, blocked topics, bounded schema validation and one repair. Mocked providers at service boundaries and operator-reported live Phase 3 verification. | Independent review and schema compatibility checks for new deployments. |

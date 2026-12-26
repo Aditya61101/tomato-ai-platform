@@ -42,7 +42,7 @@ class Answers(FakeProvider):
 @pytest.fixture
 def environment(settings, database):
     @asynccontextmanager
-    async def start(provider_type=Answers, *, live_aliases=False):
+    async def start(provider_type=Answers, *, live_aliases=False, **settings_overrides):
         routes = {}
         if live_aliases:
             azure = settings.provider_routes[2].model_dump()
@@ -66,6 +66,7 @@ def environment(settings, database):
                     "evaluation_claim_idle_seconds": 1,
                     "max_provider_attempts": 1,
                 }
+                | settings_overrides
             ),
         )
         providers = {}

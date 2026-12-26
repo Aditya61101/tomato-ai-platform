@@ -107,13 +107,16 @@ class TomatoChatModel(BaseChatModel):
             self.request_ids.append(rid)
         if not response.is_success:
             code = None
-            if response.status_code == 429:
+            if response.status_code in (400, 429, 503):
                 try:
                     candidate = response.json()["error"]["code"]
                     if candidate in (
                         "rate_limit_exceeded",
                         "inr_budget_exceeded",
                         "token_budget_exceeded",
+                        "provider_quota_exceeded",
+                        "provider_quota_request_too_large",
+                        "provider_quota_unavailable",
                     ):
                         code = candidate
                 except (ValueError, KeyError, TypeError):

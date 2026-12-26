@@ -54,6 +54,17 @@ class EvaluationInvocation(Event):
     execution_kind: Literal["evaluation"] = "evaluation"
 
 
+class ProviderQuotaRejection(Event):
+    provider: ProviderName
+    route: Alias
+    operation: Literal["generation", "repair", "embedding"]
+    reason: Literal["rpm", "tpm", "rpm_and_tpm", "too_large", "unavailable"]
+    retry_after: int | None = Field(default=None, ge=1, le=60)
+
+
+MAX_QUOTA_REJECTIONS = 16
+
+
 class RequestDetails(Event):
     cache_status: Literal["exact", "semantic", "miss", "bypass"] | None = None
     cache_reason: Code | None = None
@@ -71,6 +82,9 @@ class RequestDetails(Event):
     prompt: PromptInvocation | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluation: EvaluationInvocation | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    provider_quota_rejections: list[ProviderQuotaRejection] = Field(
+        default_factory=list, max_length=MAX_QUOTA_REJECTIONS, exclude_if=lambda value: not value
     )
 
 

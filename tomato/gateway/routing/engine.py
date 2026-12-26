@@ -4,6 +4,7 @@ import random
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Literal
 from uuid import UUID, uuid4
 
 from anyio import CancelScope
@@ -14,10 +15,11 @@ from tomato.db.keys import Principal
 from tomato.gateway.providers.base import Provider
 from tomato.gateway.providers.config import GatewaySettings, ProviderName
 from tomato.gateway.resilience.errors import Failure, ProviderError
+from tomato.gateway.resilience.provider_rate_limit import ProviderQuotaError, ProviderQuotaLimiter
 from tomato.gateway.resilience.state import Outcome, Permit, RedisHealth
 from tomato.gateway.routing.candidates import Candidate, attach_route, prepare, route_scope
 from tomato.gateway.routing.policies import rank_candidates
-from tomato.observability.events import AttemptEvent
+from tomato.observability.events import MAX_QUOTA_REJECTIONS, AttemptEvent, ProviderQuotaRejection
 from tomato.runtime import ApiError
 
 LOG = logging.getLogger(__name__)
@@ -83,6 +85,7 @@ class Router:
         health: RedisHealth,
         accounting: Accounting,
         *,
+        quota: ProviderQuotaLimiter | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         random_fraction: Callable[[], float] = random.random,
     ):
@@ -90,6 +93,7 @@ class Router:
         self.providers = providers
         self.health = health
         self.accounting = accounting
+        self.quota = quota
         self.sleep = sleep
         self.random_fraction = random_fraction
         self.routes = {route.alias: route for route in settings.provider_routes}
@@ -169,6 +173,7 @@ class Execution:
         self.candidates = candidates
         self.attempts: list[Attempt] = []
         self.embedding_attempt: AttemptEvent | None = None
+        self.quota_rejections: list[ProviderQuotaRejection] = []
         self.chaos_excluded = [
             c.route.alias for c in candidates if c.route.provider == context.chaos
         ]
@@ -192,10 +197,12 @@ class Execution:
     ) -> T:
         last: ProviderError | None = None
         budget_error: BudgetExceeded | None = None
+        quota_error: ProviderQuotaError | None = None
         counters = Counter(attempt.candidate.route.provider for attempt in self.attempts)
         ready_at: dict[ProviderName, float] = {}
         skipped: set[str] = set()
         unaffordable: set[str] = set()
+        quota_denied: set[str] = set()
         tried: set[str] = set()
         planned = [repair] if repair else self.candidates
         candidates = [c for c in planned if c.route.provider != self.context.chaos]
@@ -232,6 +239,7 @@ class Execution:
                         for c, _ in ranked
                         if c.scope not in skipped
                         and c.route.alias not in unaffordable
+                        and c.route.alias not in quota_denied
                         and counters.get(c.route.provider, 0) < self.settings.max_provider_attempts
                         and ready_at.get(c.route.provider, 0) < self.deadline
                     ]
@@ -264,6 +272,24 @@ class Execution:
                         min(self.deadline, self.clock() + limit),
                         candidate.route.alias != preferred,
                     )
+                    try:
+                        await self.admit_quota(attempt, repair=repair is not None)
+                    except ProviderQuotaError as exc:
+                        quota_denied.add(candidate.route.alias)
+                        # Unknown capacity takes precedence. Among possible retries, pick
+                        # the candidate with the earliest capacity, ignoring permanent denials.
+                        if quota_error is None or (-exc.status, exc.retry_ms) < (
+                            -quota_error.status,
+                            quota_error.retry_ms,
+                        ):
+                            quota_error = exc
+                        if permit.probe:
+                            await self.finish_health(attempt, "neutral")
+                        continue
+                    except BaseException:
+                        if permit.probe:
+                            await self.finish_health(attempt, "neutral")
+                        raise
                     try:
                         await self.admit(attempt)
                     except BudgetExceeded as exc:
@@ -310,7 +336,57 @@ class Execution:
                         raise last
         except TimeoutError:
             raise ProviderError("deadline") from None
-        raise budget_error or last or ProviderError("unavailable")
+        if budget_error or last or skipped:
+            raise budget_error or last or ProviderError("unavailable")
+        raise quota_error or ProviderError("unavailable")
+
+    async def admit_quota(self, attempt: Attempt, *, repair: bool) -> None:
+        quota = self.router.quota
+        candidate = attempt.candidate
+        provider = candidate.route.provider
+        if quota is None or (limit := quota.limits.get(provider)) is None:
+            return
+        tokens = 0
+        if limit.tpm is not None:
+            tokens = candidate.input_tokens
+            if limit.token_mode == "input_and_max_output":
+                tokens += candidate.request.max_completion_tokens or candidate.request.max_tokens
+        try:
+            await quota.admit(provider, attempt.reservation_id, tokens, attempt.deadline)
+        except ProviderQuotaError as error:
+            self.record_quota_rejection(
+                provider, candidate.route.alias, "repair" if repair else "generation", error
+            )
+            raise
+
+    def record_quota_rejection(
+        self,
+        provider: ProviderName,
+        alias: str,
+        operation: Literal["generation", "repair", "embedding"],
+        error: ProviderQuotaError,
+    ) -> None:
+        if len(self.quota_rejections) >= MAX_QUOTA_REJECTIONS:
+            return
+        self.quota_rejections.append(
+            ProviderQuotaRejection(
+                provider=provider,
+                route=alias,
+                operation=operation,
+                reason=error.reason,
+                retry_after=error.retry_after,
+            )
+        )
+        LOG.debug(
+            "request=%s provider=%s alias=%s operation=%s quota=%s reason=%s retry_after=%s",
+            self.context.request_id,
+            provider,
+            alias,
+            operation,
+            error.code,
+            error.reason,
+            error.retry_after,
+        )
 
     async def admit(self, attempt: Attempt) -> None:
         accounting = self.router.accounting
@@ -330,11 +406,13 @@ class Execution:
             if self.clock() >= attempt.deadline:
                 raise ProviderError("deadline")
         except BudgetExceeded:
+            await self.release_quota(attempt)
             await self.finish_health(attempt, "neutral")
             raise
         except BaseException:
             # The provider was never invoked, even if the dispatch commit raced cancellation.
             with CancelScope(shield=True):
+                await self.release_quota(attempt)
                 try:
                     await accounting.settle(
                         attempt.reservation_id, None, "undispatched", nonbillable=True
@@ -344,6 +422,12 @@ class Execution:
                 finally:
                     await self.finish_health(attempt, "neutral")
             raise
+
+    async def release_quota(self, attempt: Attempt) -> None:
+        quota = self.router.quota
+        provider = attempt.candidate.route.provider
+        if quota is not None and provider in quota.limits:
+            await quota.release(provider, attempt.reservation_id, self.deadline)
 
     async def finish(self, attempt: Attempt, outcome: Outcome) -> None:
         with CancelScope(shield=True):

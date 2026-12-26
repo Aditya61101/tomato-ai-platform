@@ -1,5 +1,7 @@
 # Single-VM production deployment
 
+Provider quotas default to an empty map. Set approved `PROVIDER_RATE_LIMITS` values in the protected production environment and apply gateway-only changes through `sudo bash deploy/release.sh refresh-gateway` after deploying the matching trace worker. A change to `EVALUATION_PROVIDER_RPM` also requires the evaluation worker to read the new environment. Follow the staged validation and rollback steps in the [provider quota runbook](reports/PROVIDER_RATE_LIMITING_REPORT.md#production-rollout-and-rollback).
+
 Phase 6B.1 prepares one Google Compute Engine VM with Ubuntu 24.04 LTS, an `e2-standard-2` machine, a 50 GB balanced persistent disk and a reserved static public IPv4 address. The VM runs Docker Engine, Compose v2 and host Nginx. Operators must provision the VM, reserve the address and open TCP 80 and 443. Restrict SSH to operator access such as IAP or an allowlisted source. Use a dedicated VM. Keep `172.30.88.0/24` clear of host, VPC, VPN and other Docker routes. [Docker installation for Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
 
 ```mermaid

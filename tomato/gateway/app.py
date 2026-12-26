@@ -32,6 +32,7 @@ from tomato.gateway.providers.base import Provider
 from tomato.gateway.providers.config import GatewaySettings, ProviderName
 from tomato.gateway.providers.embedding import AzureEmbedding
 from tomato.gateway.providers.transport import CompatibleProvider
+from tomato.gateway.resilience.provider_rate_limit import ProviderQuotaLimiter
 from tomato.gateway.resilience.rate_limit import RateLimiter
 from tomato.gateway.resilience.state import RedisHealth
 from tomato.gateway.routing.candidates import signature, validate_history
@@ -85,7 +86,15 @@ def create_app(
                 providers[name] = client
             app.state.rate_limiter, accounting = admission_factory(app.state.resources, settings)
             app.state.router = Router(
-                settings, providers, health_factory(app.state.resources.redis, settings), accounting
+                settings,
+                providers,
+                health_factory(app.state.resources.redis, settings),
+                accounting,
+                quota=(
+                    ProviderQuotaLimiter(app.state.resources.redis, settings)
+                    if settings.provider_rate_limits
+                    else None
+                ),
             )
             app.state.cache = app.state.embedding = None
             if settings.semantic_cache_enabled:

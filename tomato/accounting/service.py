@@ -11,7 +11,7 @@ from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tomato.accounting.pricing import cost_inr, estimated_input_tokens
+from tomato.accounting.pricing import cost_inr
 from tomato.contracts.chat import Usage
 from tomato.db.keys import Principal
 from tomato.db.models import Team
@@ -111,7 +111,7 @@ class Accounting:
                 route.provider,
                 route.alias,
                 route.upstream_model,
-                estimated_input_tokens(body),
+                candidate.input_tokens,
                 output_limit,
                 route.input_per_million,
                 route.output_per_million,

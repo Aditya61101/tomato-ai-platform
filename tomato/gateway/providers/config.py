@@ -1,7 +1,15 @@
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import AliasChoices, Field, HttpUrl, SecretStr, StringConstraints, model_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    HttpUrl,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from tomato.config import ServiceSettings
 from tomato.contracts.chat import ModelName
@@ -10,6 +18,21 @@ from tomato.contracts.teams import BudgetINR, Input
 ProviderName = Literal["azure_openai", "openai", "gemini"]
 Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=8)]
 TokenParameter = Literal["max_tokens", "max_completion_tokens"]
+
+
+class ProviderRateLimit(Input):
+    rpm: Annotated[int, Field(strict=True, ge=1, le=10_000)]
+    tpm: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    token_mode: Literal["input_only", "input_and_max_output"] = "input_and_max_output"
+
+    @field_validator("tpm", mode="before")
+    @classmethod
+    def validate_tpm(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Omit TPM to configure RPM-only admission.")
+        return value
 
 
 class RouteConfig(Input):
@@ -53,6 +76,8 @@ class GatewaySettings(ServiceSettings):
     eval_provisioning_max_teams: int = Field(default=0, ge=0, le=100_000)
     eval_aggregate_budget_inr: BudgetINR | None = None
     provider_routes: list[RouteConfig] = Field(default_factory=list)
+    provider_rate_limits: dict[ProviderName, ProviderRateLimit] = Field(default_factory=dict)
+    provider_quota_redis_timeout_seconds: float = Field(default=0.25, gt=0, le=2)
     usd_to_inr: Decimal = Field(default=Decimal("85.00"), gt=0, max_digits=12, decimal_places=6)
     provider_connect_timeout_seconds: float = Field(default=5, gt=0, le=60)
     provider_read_timeout_seconds: float = Field(default=20, gt=0, le=120)

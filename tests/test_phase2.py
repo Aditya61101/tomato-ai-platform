@@ -53,6 +53,7 @@ def stack(settings, database):
     async def run(
         *,
         provider_type=FakeProvider,
+        health_factory=FakeHealth,
         trace_factory=FakePublisher,
         embedding_factory=AzureEmbedding,
         **settings_overrides,
@@ -80,14 +81,14 @@ def stack(settings, database):
         one = create_gateway(
             config,
             provider_factory=factory,
-            health_factory=FakeHealth,
+            health_factory=health_factory,
             publisher_factory=trace_factory,
             embedding_factory=embedding_factory,
         )
         two = create_gateway(
             config,
             provider_factory=factory,
-            health_factory=FakeHealth,
+            health_factory=health_factory,
             publisher_factory=trace_factory,
             embedding_factory=embedding_factory,
         )

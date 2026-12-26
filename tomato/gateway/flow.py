@@ -16,6 +16,7 @@ from tomato.gateway.cache import CacheRepository, identify
 from tomato.gateway.pii import cache_safe_output, protect
 from tomato.gateway.providers.embedding import AzureEmbedding, unit_vector
 from tomato.gateway.resilience.errors import ProviderError
+from tomato.gateway.resilience.provider_rate_limit import ProviderQuotaError
 from tomato.gateway.routing.candidates import Candidate
 from tomato.gateway.routing.engine import Execution, filtered
 from tomato.gateway.structured import Structured, structured_error
@@ -162,6 +163,23 @@ class RequestFlow:
             settings.embedding_price_currency,
             "embedding",
         )
+        quota = execution.router.quota
+        if quota is not None and quote.provider in quota.limits:
+            try:
+                await quota.admit(
+                    "azure_openai", reservation, quote.input_tokens, execution.deadline
+                )
+            except ProviderQuotaError as error:
+                execution.record_quota_rejection("azure_openai", quote.route, "embedding", error)
+                self.bypass(
+                    {
+                        "unavailable": "embedding_quota_unavailable",
+                        "too_large": "embedding_quota_request_too_large",
+                    }.get(error.reason, "embedding_quota_exceeded")
+                )
+                return None
+        else:
+            quota = None
         try:
             await accounting.reserve_operation(
                 reservation,
@@ -173,10 +191,14 @@ class RequestFlow:
                 settings.gateway_deadline_seconds + settings.accounting_timeout_seconds + 10,
             )
         except BudgetExceeded:
+            if quota is not None:
+                await quota.release("azure_openai", reservation, execution.deadline)
             self.bypass("embedding_budget")
             return None
-        except asyncio.CancelledError:
+        except BaseException:
             with CancelScope(shield=True):
+                if quota is not None:
+                    await quota.release("azure_openai", reservation, execution.deadline)
                 try:
                     await accounting.settle(reservation, None, "undispatched", nonbillable=True)
                 except ApiError:
@@ -192,8 +214,8 @@ class RequestFlow:
             await accounting.dispatch(reservation)
             if execution.clock() >= execution.deadline:
                 raise ProviderError("deadline")
-            dispatched = True
             async with asyncio.timeout_at(execution.deadline):
+                dispatched = True
                 result = await self.embedding.embed(text)
             usage = result.usage
             return unit_vector(result.vector, self.key.dimensions)
@@ -210,6 +232,8 @@ class RequestFlow:
             failure = "protocol"
         finally:
             with CancelScope(shield=True):
+                if not dispatched and quota is not None:
+                    await quota.release("azure_openai", reservation, execution.deadline)
                 try:
                     settlement = await accounting.settle(
                         reservation,
@@ -223,30 +247,34 @@ class RequestFlow:
                     if not cancelled:
                         raise
                 finally:
-                    execution.embedding_attempt = AttemptEvent(
-                        attempt=1,
-                        reservation_id=reservation,
-                        operation_kind="embedding",
-                        provider="azure_openai",
-                        route="azure_embedding",
-                        latency_ms=(execution.clock() - started) * 1000,
-                        first_meaningful_ms=None,
-                        outcome=(
-                            "cancelled"
-                            if cancelled
-                            else "failure"
-                            if failure or not dispatched
-                            else "success"
-                        ),
-                        failure=failure,
-                        fallback=False,
-                        usage_state=settlement.state if settlement else "outstanding",
-                        actual_prompt_tokens=usage.prompt_tokens if usage else None,
-                        actual_completion_tokens=usage.completion_tokens if usage else None,
-                        actual_tokens=usage.total_tokens if usage else None,
-                        charge_inr=settlement.charge_inr if settlement else None,
-                        held_tokens=settlement.held_tokens if settlement else 0,
-                        held_inr=settlement.held_inr if settlement else None,
+                    execution.embedding_attempt = (
+                        AttemptEvent(
+                            attempt=1,
+                            reservation_id=reservation,
+                            operation_kind="embedding",
+                            provider="azure_openai",
+                            route="azure_embedding",
+                            latency_ms=(execution.clock() - started) * 1000,
+                            first_meaningful_ms=None,
+                            outcome=(
+                                "cancelled"
+                                if cancelled
+                                else "failure"
+                                if failure or not dispatched
+                                else "success"
+                            ),
+                            failure=failure,
+                            fallback=False,
+                            usage_state=settlement.state if settlement else "outstanding",
+                            actual_prompt_tokens=usage.prompt_tokens if usage else None,
+                            actual_completion_tokens=usage.completion_tokens if usage else None,
+                            actual_tokens=usage.total_tokens if usage else None,
+                            charge_inr=settlement.charge_inr if settlement else None,
+                            held_tokens=settlement.held_tokens if settlement else 0,
+                            held_inr=settlement.held_inr if settlement else None,
+                        )
+                        if dispatched
+                        else None
                     )
         self.bypass("embedding_unavailable")
         return None

@@ -125,6 +125,7 @@ def create_app(settings: Settings | None = None, transport=None):
     @app.post("/refund/chat")
     async def chat(body: Chat, owner: actor):
         events, ids = [], []
+        detail = "Unable to complete this turn. Check order status before retrying."
         try:
             async with asyncio.timeout(90):
                 return await run(
@@ -141,6 +142,13 @@ def create_app(settings: Settings | None = None, transport=None):
                 )
         except GatewayModelError as exc:
             status = {400: 400, 429: 429}.get(exc.status, 502)
+            if exc.code == "provider_quota_exceeded":
+                detail = "The model provider is at capacity. Check order status before retrying."
+            elif exc.code == "provider_quota_request_too_large":
+                detail = "This turn exceeds the model provider's token capacity."
+            elif exc.code == "provider_quota_unavailable":
+                status = 503
+                detail = "Model provider capacity checks are temporarily unavailable."
         except httpx.HTTPStatusError as exc:
             status = {400: 400, 429: 429}.get(exc.response.status_code, 502)
         except (
@@ -156,7 +164,7 @@ def create_app(settings: Settings | None = None, transport=None):
             status = 502
         return JSONResponse(
             {
-                "detail": "Unable to complete this turn. Check order status before retrying.",
+                "detail": detail,
                 "request_ids": ids,
                 "tools": [e["name"] for e in events],
                 "tool_events": events,

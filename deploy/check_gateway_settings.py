@@ -3,6 +3,7 @@
 from sys import exit
 
 from pydantic import ValidationError
+from pydantic_settings import SettingsError
 
 from tomato.gateway.providers.config import GatewaySettings
 
@@ -10,7 +11,7 @@ from tomato.gateway.providers.config import GatewaySettings
 def main() -> None:
     try:
         settings = GatewaySettings()
-    except ValidationError:
+    except (SettingsError, ValidationError):
         exit("Gateway settings are invalid. Review the production environment.")
 
     # Issued keys can still make paid requests when the public hooks are disabled.

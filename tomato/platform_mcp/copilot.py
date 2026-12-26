@@ -84,6 +84,15 @@ FAILURES = {
     "gateway_rate_limit": (429, "Copilot request rate limit reached. Try again later."),
     "gateway_inr_budget": (429, "Insufficient monthly Copilot INR budget for this request."),
     "gateway_token_budget": (429, "Insufficient monthly Copilot token budget for this request."),
+    "provider_quota_exceeded": (429, "The model provider is at capacity. Try again later."),
+    "provider_quota_request_too_large": (
+        400,
+        "This turn exceeds the model provider's token capacity.",
+    ),
+    "provider_quota_unavailable": (
+        503,
+        "Model provider capacity checks are temporarily unavailable.",
+    ),
     "gateway_timeout": (504, "Gateway did not respond in time."),
     "gateway_failed": (502, "Gateway request failed. Check gateway traces."),
     "model_plan_invalid": (
@@ -715,7 +724,13 @@ async def respond(session, tools, client, question, history, directory, ids):
             code = "gateway_failed"
         elif exc.kind == "http":
             code = "gateway_failed"
-            if exc.status == 429:
+            if exc.code in (
+                "provider_quota_exceeded",
+                "provider_quota_request_too_large",
+                "provider_quota_unavailable",
+            ):
+                code = exc.code
+            elif exc.status == 429:
                 code = {
                     "rate_limit_exceeded": "gateway_rate_limit",
                     "inr_budget_exceeded": "gateway_inr_budget",

@@ -245,3 +245,12 @@ Median trial gateway-added DONE p95 was 2,514.846 ms closed loop and
 122.244 ms staggered for the corrected candidate (6.4% and 59.5% lower
 than baseline). The correctness/comparison gate passes; the under-50 ms
 latency requirement does not. [Final paired benchmark](reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026)
+
+## Distributed provider quota
+
+| Check | Verification |
+| --- | --- |
+| Shared rolling RPM and estimated TPM | Real Redis tests verified atomic concurrent admissions across separate clients, weighted rejections, replay, expiry, release and bounded store failure. Gateway tests exercised independent replicas, team keys and aliases with shared capacity. |
+| Routing and financial boundaries | Mocked upstreams with real PostgreSQL and Redis verified compatible fallback, pinned evaluation and tool affinity, neutral breaker handling, pre-commit SSE denial, exact and semantic cache paths, repair admission, pre-invocation release and retained quota after invocation. Denied candidates produced zero financial reservations and upstream attempts. |
+| Regression and release checks | The final locked Linux run selected 464 tests, with 464 passed, zero failed, zero skipped and five live tests deselected. Development, production and benchmark Compose configuration, the shared image build, release lifecycle and MCP checks passed. |
+| Mock benchmark | Both 50-stream staggered trials completed and reconciled 100 requests, traces and ledger attempts each, including warm-up. The single pair is descriptive and the under-50 ms p95 target remains open. [Measurements and rollout](reports/PROVIDER_RATE_LIMITING_REPORT.md) |

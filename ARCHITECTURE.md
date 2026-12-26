@@ -25,7 +25,7 @@ flowchart LR
     Gateway --> Accounting[Durable accounting]
     Accounting --> PG[(PostgreSQL with pgvector)]
     Gateway -->|keys, policy and cache| PG
-    Gateway -->|RPM, breaker, latency observations| Redis[(Redis)]
+    Gateway -->|Per-key RPM, provider quota, breaker, latency observations| Redis[(Redis)]
     Gateway -. bounded async publisher .-> Stream[Redis Streams trace queue]
     Stream --- Redis
     Stream --> Worker[Trace worker]
@@ -74,6 +74,7 @@ sequenceDiagram
     opt Cache eligible
         G->>P: Tenant-scoped exact lookup
         opt Exact miss and embedding budget available
+            G->>R: Admit Azure provider quota when configured
             G->>P: Reserve and record embedding dispatch
             G->>A: Embed sanitized prompt with configured deployment and dimensions
             G->>P: Settle embedding usage and query bounded cosine candidates
@@ -83,6 +84,7 @@ sequenceDiagram
     opt No verified cache hit
         loop Eligible provider attempts within shared deadline
             G->>R: Acquire deployment breaker permit
+            G->>R: Admit provider quota when configured
             G->>P: Reserve and record generation dispatch
             G->>A: Route generation or eligible pre-commit retry or fallback
             A-->>G: Completion or stream and usage
@@ -90,6 +92,7 @@ sequenceDiagram
             G->>R: Report outcome with permit epoch
         end
         opt Invalid structured output and an admissible repair
+            G->>R: Admit a distinct quota permit on the same provider when configured
             G->>P: Reserve and record a distinct repair dispatch
             G->>A: One repair on the same deployment
             G->>P: Settle repair and validate its output
@@ -117,6 +120,8 @@ verification and limitations.
 Financial accounting uses three durable transactions per provider attempt. Reservation commits estimated usage before dispatch can authorize the upstream call. Dispatch locks the owning team and reservation, then conditionally advances a live reservation from `reserved` to `dispatched`. Settlement applies PostgreSQL numeric deltas to the original UTC window and writes its ledger evidence before a successful terminal response. Financial writers take the team lock first, the shared advisory lock for evaluator teams second, and then any reservation or usage-window locks. Expired reservations that never crossed dispatch release their holds. Attempts with uncertain delivery remain unconfirmed until reconciled. [Accounting optimization and verification](docs/reports/ACCOUNTING_OPTIMIZATION_REPORT.md)
 
 The two optimizations are independent: HTTP cleanup can enable connection reuse, while the SQL changes shorten the durable accounting path. Their combined behavior and verification gates are documented in the [gateway integration report](docs/reports/GATEWAY_INTEGRATION_REPORT.md). The three accounting commits and successful DONE boundary are unchanged.
+
+Optional provider quotas apply Redis-backed rolling RPM and estimated TPM to each configured provider. The gateway checks quota after breaker admission and before creating a financial reservation. Compatible alternatives retain the existing ranking, tool affinity and evaluation constraints. Azure embeddings share Azure generation capacity. Evaluation pacing remains at the worker, and the gateway enforces provider quota at actual attempt admission. [Provider quota design and rollout](docs/reports/PROVIDER_RATE_LIMITING_REPORT.md)
 
 ## Data model
 

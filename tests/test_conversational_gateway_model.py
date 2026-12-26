@@ -102,15 +102,24 @@ async def test_bad_tool_choices_fail_before_dispatch(payload, kind):
     dispatch.assert_not_awaited()
 
 
-async def test_gateway_limit_is_sanitized_and_retains_trace_id():
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (429, "token_budget_exceeded"),
+        (429, "provider_quota_exceeded"),
+        (400, "provider_quota_request_too_large"),
+        (503, "provider_quota_unavailable"),
+    ],
+)
+async def test_gateway_limit_is_sanitized_and_retains_trace_id(status, code):
     ids = []
     rid = uuid4().hex
     dispatch = AsyncMock()
 
     def gateway(request):
         return httpx.Response(
-            429,
-            json={"error": {"message": "private upstream data", "code": "token_budget_exceeded"}},
+            status,
+            json={"error": {"message": "private upstream data", "code": code}},
             headers={"x-request-id": rid},
         )
 
@@ -119,7 +128,7 @@ async def test_gateway_limit_is_sanitized_and_retains_trace_id():
     ) as client:
         with pytest.raises(GatewayModelError) as exc:
             await direct_turn(client, "auto", ids, "Read only.", "Question", PLANS, dispatch)
-    assert exc.value.status == 429 and exc.value.code == "token_budget_exceeded"
+    assert exc.value.status == status and exc.value.code == code
     assert str(exc.value) == "http" and ids == [rid]
     dispatch.assert_not_awaited()
 

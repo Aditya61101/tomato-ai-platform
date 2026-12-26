@@ -146,6 +146,8 @@ class TraceMiddleware:
                 if error is None and status >= 400:
                     error = "client_cancelled" if status == 499 else "request_failed"
                 try:
+                    if execution is not None:
+                        details.provider_quota_rejections = execution.quota_rejections
                     for item in execution.attempts if execution else ():
                         result, usage = item.settlement, item.usage
                         attempts.append(
