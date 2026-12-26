@@ -96,22 +96,16 @@ The integrated Phase 6A branch passed **262 non-live Python tests** with dedicat
 
 | Requirement | Evidence or remaining action |
 | --- | --- |
-| Repository is public | Anonymous Git access and public GitHub metadata verified in Phase 6A. |
-| Repository created after the brief unlock | GitHub records creation on Dec 21 at 21:57 IST. The [published rules](https://acciojob.com/aiopen/rules) specify Dec 21 for unlock. Confirm the portal's exact unlock time. |
-| Default branch is `main` | Verified via anonymous GitHub API. |
-| Meaningful commits across the five-day competition window | GitHub recent listing: 40 commits across Dec 21–25 UTC (Dec 22–25 IST). Confirm the portal time convention and complete the final competition-day check. [Audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md). |
-| Secrets audit of current content and Git history | [Submission audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md#credential-hygiene): zero recognizable patterns in inspected snapshot/available patches; full fetched-ref scan still pending. |
-| README setup, feature status and links | [README](../README.md) documents setup, app paths, evaluator endpoints and evidence. Public GCP link and restricted demo access documented. |
-| Root architecture diagram, data model and trade-offs | [Architecture](../ARCHITECTURE.md). |
-| Environment template | [`.env.example`](../.env.example) with empty credential fields. |
-| AI usage log | [AI usage log](AI_USAGE_LOG.md). Update as later phases are verified. |
-| Test login or restricted demo access | Previous operator production verification recorded; final incognito/mobile recheck after final deployment remains pending. |
-| Required endpoints and tool names | The integrated branch retains the [evaluator](API_CONTRACTS.md#mandatory-evaluator-contracts) and [refund](API_CONTRACTS.md#refund-service-port-8002-optional-refund-profile) contracts. Offline checks pass; public evaluator provisioning is intentionally paused. Enable and verify exact contracts in the evaluator window. |
-| Mandatory M1–M8 | Local and operator live evidence is recorded above and in the phase reports. Phase 6B covers deployed runtime verification. |
-| Live deployment and incognito check | Previous deployment verified by the operator. Final clean-session check still required; submit the live link and keep it available through the period specified by the competition. [Published rules](https://acciojob.com/aiopen/rules) |
-| Mobile usability | Desktop and mobile Playwright workflows passed with mocked APIs. Repeat over deployed ingress in Phase 6B. |
-| Final load-test results | Final GCP comparison measured 4,000/4,000 sustained streams across 20 trials. Published individual p95 measurements, overlap and integrity results. The under-50 ms p95 target remains unmet. [Final benchmark report](reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026) |
-| Walkthrough | Use the [architecture answers](../ARCHITECTURE.md#walkthrough), phase evidence and Phase 6C measurements. |
+| Repository public/default main | Full anonymous clone and GitHub metadata verified on Dec 26. |
+| Fresh repository after brief unlock | Prior GitHub metadata: Dec 21, 21:57 IST; confirm exact portal unlock time. [Rules](https://acciojob.com/aiopen/rules) specify Dec 21. |
+| Meaningful commits across five days | 50 main-reachable commits across Dec 22–26 IST by committer timestamp, pre-final merge. [Audit](reports/SUBMISSION_COMPLIANCE_AUDIT.md#commit-history-ist). |
+| No secrets in repository/history | Full fetched-ref Gitleaks (two reviewed synthetic fixture matches per scan) and all-blob pattern scan (706 blobs; zero recognizable live-key matches). Repeat after frontend/final merge. [Scope and limitations](reports/SUBMISSION_COMPLIANCE_AUDIT.md#credential-hygiene). |
+| README and required documentation | [README](../README.md), [environment template](../.env.example), [architecture/data model/trade-offs](../ARCHITECTURE.md), [AI usage](AI_USAGE_LOG.md), [judge access](JUDGE_ACCESS.md). |
+| Test login, required endpoints and tools | Read-only judge/auth paths paired with independent public evaluator hooks; final operator desktop walkthrough and 6/6 evaluator smoke passed. Tool names retained. |
+| Final production provider quotas | 16/16 checks with verified billing/trace evidence, 2 confirmed attempts, zero reservations for rejected request. Active configuration and limits documented in [final verification](reports/FINAL_PRODUCTION_VERIFICATION.md). |
+| Final CI, evaluator ledger and frontend | Base commit CI passed; evaluator trace/accounting verification and synthetic test-team deactivation pending. Mobile sidebar defect reported; fix and post-deploy regression pending. |
+| Final load-test results | GCP comparison 4,000/4,000 sustained streams across 20 trials; under-50 ms p95 target remains unmet. [Measured results](reports/GATEWAY_INTEGRATION_REPORT.md#final-paired-gcp-comparison-26-december-2026). |
+| Live link and submission | Desktop [live link](https://34.93.135.170/) passed operator incognito checks. Recheck final merged deployment and mobile, keep available through Jan 31. Submit by Dec 26, 23:59 IST and complete operator walkthrough. [Rules](https://acciojob.com/aiopen/rules). |
 
 ## Scoped Copilot follow-up regression
 
@@ -258,3 +252,10 @@ latency requirement does not. [Final paired benchmark](reports/GATEWAY_INTEGRATI
 ## Final frontend responsiveness
 
 Local Chromium checks verified the administrator and read-only mobile drawers, desktop navigation, console detail views and the refund application from 320px through 1440px. The type check and production build passed. All 24 Playwright cases passed against both the development server and the optimized bundle with mocked APIs. Verification on the production deployment remains pending. [Frontend responsiveness report](reports/FRONTEND_RESPONSIVENESS_REPORT.md)
+
+## Final operator production acceptance (26 December)
+
+- 16/16 provider RPM/fallback/accounting assertions passed, with two confirmed provider attempts, ₹0.008041 confirmed total and zero reserved/unconfirmed usage.
+- The external evaluator provisioned a key using the documented one-field response, discovered Azure and Gemini, and passed 6/6 response checks (generation, automatic routing, chaos, SSE DONE and blocked topic). Its separate ledger/trace check remains pending.
+- Operator desktop judge and customer walkthroughs passed; the mobile navigation backdrop/sidebar defect remains open until a separate frontend fix is verified on the deployed release.
+- [Detailed evidence, limits and remaining gates](reports/FINAL_PRODUCTION_VERIFICATION.md).

@@ -1,5 +1,7 @@
 # Production verification · 24 December 2026
 
+Historical baseline. For the updated 26 December release, provider quotas and public evaluator results, see [final production verification](FINAL_PRODUCTION_VERIFICATION.md).
+
 Tested revision `591c17afec29` on a single Mumbai GCE VM with 2 vCPUs and 8 GB RAM. Evidence comes from operator tests, production traces and ledger exports. Costs use the configured prices and exchange rate. No credentials or raw exports are included.
 
 ## Deployment and gateway

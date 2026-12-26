@@ -1,44 +1,50 @@
 # Tomato AI Platform architecture
 
-Tomato is an internal multi-provider gateway for 40 teams. The [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md) and [ADRs](docs/adr/) describe implementation details.
+Tomato is an internal multi-provider gateway designed for 40 teams. The [API contracts](docs/API_CONTRACTS.md), [data model](docs/DATA_MODEL.md) and [ADRs](docs/adr/) describe implementation details.
 
 ## Implemented systems
 
+The public GCP deployment is a single 2-vCPU / 8-GB Ubuntu VM in Mumbai. The host TLS ingress serves three independent client boundaries: authenticated gateway callers (including automated evaluators), administrator/read-only judge sessions, and isolated synthetic refund customers. The diagram shows the deployed topology; direct OpenAI is optional and not an enabled production route.
+
 ```mermaid
 flowchart LR
-    Client[API clients] --> Edge[Same-origin release proxy]
-    Admin[Operator console] --> Edge
-    Customer[Customer refund app] --> Edge
-    Edge --> Gateway[Gateway data plane]
-    Edge --> Control[Control plane]
-    Edge --> Refund[Refund service and mock tools]
-    Host[Host TLS proxy] -->|loopback 8090| MCP[MCP and Copilot service]
-    MCP -->|scoped reads| Control
-    MCP -->|Copilot team key| Gateway
-    MCP --> Redis
-    Refund -->|team key| Gateway
-    Refund -->|scoped orders and decisions| PG
-    Gateway --> Adapters[Async provider adapters]
-    Adapters --> Azure[Azure OpenAI generation and embeddings]
+    Client[API clients and evaluator] --> Host[Host Nginx HTTPS]
+    Admin[Operator and judge console] --> Host
+    Customer[Customer refund app] --> Host
+    subgraph VM[GCE VM - private Docker network]
+        Host -->|loopback 8088| Edge[Edge proxy and React apps]
+        Host -->|loopback 8090| MCP[MCP and Copilot]
+        Edge -->|v1 and eval| Gateway[Gateway data plane]
+        Edge -->|admin bearer| Control[Control plane]
+        Edge -->|customer bearer| Refund[Refund service and mock tools]
+        MCP -->|authorized scoped reads| Control
+        MCP -->|dedicated Copilot key| Gateway
+        MCP -->|session and conversation state| Redis[(Redis)]
+        Refund -->|dedicated refund key| Gateway
+        Refund -->|scoped orders and decisions| PG[(PostgreSQL with pgvector)]
+        Control -->|teams keys prompts datasets runs| PG
+        DBWorker[Evaluation worker] -->|pinned cell through gateway| Gateway
+        DBWorker -->|runs leases scores| PG
+        DBWorker -->|queue and provider pacing| Redis
+        Gateway -->|keys policy cache and durable accounting| PG
+        Gateway -->|key RPM provider quota breaker| Redis
+        Gateway -. bounded async trace publisher .-> TraceQueue[Redis Streams trace queue]
+        TraceQueue --- Redis
+        TraceQueue --> TraceWorker[Trace and recovery worker]
+        TraceWorker -->|persist before acknowledge; recover leases| PG
+        Gateway --> Adapters[Async provider adapters]
+    end
+    Adapters --> Azure[Azure OpenAI chat and embeddings]
     Adapters --> Gemini[Gemini generation]
     Adapters -. optional .-> OpenAI[Direct OpenAI generation]
-    Gateway --> Accounting[Durable accounting]
-    Accounting --> PG[(PostgreSQL with pgvector)]
-    Gateway -->|keys, policy and cache| PG
-    Gateway -->|Per-key RPM, provider quota, breaker, latency observations| Redis[(Redis)]
-    Gateway -. bounded async publisher .-> Stream[Redis Streams trace queue]
-    Stream --- Redis
-    Stream --> Worker[Trace worker]
-    Worker -->|persist then acknowledge| PG
-    Worker -->|reservation recovery and cache expiry| PG
-    Control -->|team, key, policy, usage and trace APIs| PG
 ```
+
 
 The control plane accepts a separate admin credential. Chat keys are tenant-scoped and their digests are stored in PostgreSQL. Each gateway replica reads the team's current policy with authentication and maintains its own asynchronous database pool and outbound clients. Application-owned tools execute in the refund service.
 
-The production target puts host Nginx on 80/443 in front of the loopback-only Docker edge at `127.0.0.1:8088`. PostgreSQL, Redis, backend services and workers stay on the private Docker bridge. The host replaces public forwarding headers. The edge trusts the bridge gateway's exact IP and the gateway trusts the edge's exact IP. The admin API maintains its bearer boundary. [Network diagram and deployment runbook](docs/DEPLOYMENT.md)
+Production puts host Nginx on 80/443 in front of the loopback-only Docker edge at `127.0.0.1:8088`. PostgreSQL, Redis, backend services and workers stay on the private Docker bridge. The host replaces public forwarding headers. The edge trusts the bridge gateway's exact IP and the gateway trusts the edge's exact IP. The admin API maintains its bearer boundary. [Network diagram and deployment runbook](docs/DEPLOYMENT.md)
 
-The admin console calls the control plane for teams, keys, policy management, prompts, datasets, evaluations and observability. The separate refund app exchanges a persona choice for a short-lived customer bearer and uses it for that session's orders. The refund service executes mock tools and calls the gateway for all generation. Model output can propose a quote. A separate customer request confirms or declines it.
+The operator console calls the control plane for teams, keys, policy management, prompts, datasets, evaluations and observability. The public judge session instead uses the MCP service's scoped demo endpoints. Session tokens have short TTLs; the sidecar binds approved active synthetic team IDs server-side and checks scope receipts before returning data. Operator and raw MCP credentials do not reach the viewer, and a demo token cannot authorize gateway generation. The separate refund app exchanges a persona choice for a short-lived customer bearer and uses it for that session's orders. The refund service executes mock tools and calls the gateway for all generation. Model output can propose a quote. A separate customer request confirms or declines it.
 
 The control plane manages team-scoped prompt versions, promotions and immutable evaluation snapshots. A separate evaluation worker uses PostgreSQL leases and a dedicated Redis Stream to execute durable evaluation cells through the gateway. It scores deterministic results in memory and projects financial metrics from the ledger.
 
@@ -121,9 +127,49 @@ Financial accounting uses three durable transactions per provider attempt. Reser
 
 The two optimizations are independent: HTTP cleanup can enable connection reuse, while the SQL changes shorten the durable accounting path. Their combined behavior and verification gates are documented in the [gateway integration report](docs/reports/GATEWAY_INTEGRATION_REPORT.md). The three accounting commits and successful DONE boundary are unchanged.
 
-Optional provider quotas apply Redis-backed rolling RPM and estimated TPM to each configured provider. The gateway checks quota after breaker admission and before creating a financial reservation. Compatible alternatives retain the existing ranking, tool affinity and evaluation constraints. Azure embeddings share Azure generation capacity. Evaluation pacing remains at the worker, and the gateway enforces provider quota at actual attempt admission. [Provider quota design and rollout](docs/reports/PROVIDER_RATE_LIMITING_REPORT.md)
+Provider quotas apply Redis-backed rolling RPM and estimated TPM to each configured provider. The gateway checks quota after breaker admission and before creating a financial reservation. Compatible alternatives retain existing ranking, tool affinity and evaluation constraints. Azure embeddings share Azure generation capacity. Evaluation pacing remains at the worker, and the gateway enforces quota at actual attempt admission, including retries and repairs. An exact cache hit makes no upstream call; a semantic lookup can consume an embedding admission even if generation is avoided.
+
+### Provider-wide admission and evaluator protection
+
+```mermaid
+flowchart TD
+    R[Compatible candidate] --> B{Breaker permit available?}
+    B -->|No| Alt[Consider another compatible route]
+    B -->|Yes| Q{Redis provider quota available?}
+    Q -->|No - release probe neutrally| Alt
+    Q -->|Yes| P{Durable financial admission?}
+    P -->|Denied before invocation| Free[Release unused quota best effort]
+    P -->|Reserved and dispatched| U[Invoke provider once]
+    U --> S[Settle usage or retain uncertain hold]
+    Alt -->|No eligible route; local quota exhaustion| E[429 provider_quota_exceeded and Retry-After]
+    Alt -->|Candidate available| R
+```
+
+An atomic Lua admission uses Redis server time and a rolling 60-second set of attempt IDs and estimated weights. RPM and TPM are checked together; one configured provider counter is shared by aliases, teams and replicas. Quota rejection creates no financial reservation and is not an upstream failure sample. The diagram focuses on the local quota path; existing budget, upstream error, deadline and breaker precedence remains in force. If Redis quota state is unreliable, configured provider admission fails closed. Never release an invocation's capacity merely because actual usage is lower or a provider call failed; only known unused admissions are best-effort released. Ledger settlement remains based on reported usage rather than quota estimates.
+
+Operator-reported production ceilings on 26 December: Azure 60 RPM/200,000 estimated TPM (input plus max output, shared with embedding input), Gemini 12 RPM/200,000 estimated input TPM; evaluation worker pacing 30 and 8 RPM respectively. These are configurable safeguards, not provider promises, and do not reserve interactive capacity. Upstream direct traffic and daily limits remain outside this enforcement. The public evaluator creates isolated teams within per-IP/global provisioning and durable lifetime team limits; a separate finite aggregate INR budget includes all evaluator teams' confirmed charges and holds. [Quota design and production evidence](docs/reports/FINAL_PRODUCTION_VERIFICATION.md#1-distributed-provider-quota-1616) · [Evaluator accounting ADR](docs/adr/0008-public-evaluator-accounting.md)
 
 ## Data model
+
+The core financial relationships are independent from asynchronous trace delivery. A logical request can create several attempt reservations (embedding, generation, retry, repair); a quota-denied candidate creates none. Each reservation has at most one ledger row, while trace evidence correlates by request ID and attempt, not by requiring a trace before settlement.
+
+```mermaid
+erDiagram
+    TEAMS ||--o{ API_KEYS : issues
+    TEAMS ||--o{ TEAM_USAGE_WINDOWS : owns
+    API_KEYS ||--o{ USAGE_RESERVATIONS : authorizes
+    TEAM_USAGE_WINDOWS ||--o{ USAGE_RESERVATIONS : bounds
+    USAGE_RESERVATIONS ||--o| USAGE_LEDGER : settles
+    TEAMS ||--o{ TRACES : owns
+    TRACES ||--o{ TRACE_ATTEMPTS : contains
+    TEAMS ||--o{ SEMANTIC_CACHE_ENTRIES : isolates
+    TEAMS ||--o{ PROMPTS : owns
+    PROMPTS ||--o{ PROMPT_VERSIONS : versions
+    TEAMS ||--o{ EVALUATION_DATASETS : owns
+    EVALUATION_DATASETS ||--o{ DATASET_SNAPSHOTS : versions
+    TEAMS ||--o{ EVALUATION_RUNS : owns
+    EVALUATION_RUNS ||--o{ EVALUATION_CELLS : contains
+```
 
 | Table | Identity and relationships |
 | --- | --- |
@@ -147,14 +193,15 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 | Choice | Effect |
 | --- | --- |
 | PostgreSQL and pgvector | Team isolation, metadata filtering, transactions and vector storage share one database. Exact cosine scans are bounded by team capacity and compatibility. A separate vector service could become relevant at higher data volumes and would add consistency and isolation work. |
-| Redis RPM, breaker and latency state | Multiple gateways coordinate through the same atomic Redis operations. RPM requires Redis availability. Permits are fenced against late completions. |
+| Redis RPM, provider quota, breaker and latency state | Multiple gateways coordinate through atomic Redis operations. Configured quota failures fail closed; loss of all counter state or asynchronous failover can forget recent admissions. Breaker permits are fenced against late completions. |
+| Provider-wide quota instead of deployment quota | One simple configurable aggregate across teams, route aliases and Azure embeddings. Conservative shared estimates can underutilize independent upstream allocations; the local cap cannot guarantee upstream acceptance or enforce externally consumed capacity. |
 | Redis Streams for traces | The gateway uses a bounded in-memory queue and a background publisher. The worker commits before acknowledgment and can reclaim pending messages. Failures and overload can drop traces. |
 | Independent financial accounting | PostgreSQL reservations and settlements survive trace loss. Accounting failure stops further paid work. Optional cache failures can bypass the cache and continue through normal generation admission. Team locks serialize accounting updates and cache capacity checks. |
 | Conservative cache | Exact lookup comes first. A semantic candidate must pass the configured threshold and deterministic checks for intent, retained wording and route compatibility. The 0.80 default is calibrated for Azure OpenAI text-embedding-3-large at 1536 dimensions. Recalibrate when changing the embedding deployment or dimensions. SQL scopes by tenant, policy version, configuration and expiry. Deployment changes behind a reused identity can leave old entries until expiry. |
 | Pattern guardrails | Bounded PII checks and normalized phrase matching cost little and keep matched sensitive input away from providers. Coverage is limited by supported formats, encodings and exact policy phrases. |
 | Immutable prompt registry | A short parent-row lock serializes version allocation and promotion. Every registered invocation reads the version once, so changes take effect without a rollout. Exact and semantic cache comparisons include the prompt and version UUIDs. Template syntax bounds substitution work. Natural-language prompt injection remains a separate concern. |
 | Structured response buffering | Validation and one budgeted repair finish before structured SSE starts. This improves downstream correctness at the cost of first-content latency. Text and tool streams use incremental forwarding. The bounded JSON Schema subset and no-network resolver cap validation work. |
-| Local Compose | A reproducible development topology, with one instance of each infrastructure service. The GCE release keeps the same topology with host-level TLS, loopback ingress, root-only secrets and bounded Docker logs. |
+| Single-VM Compose | Reproducible local and production topology, with host TLS, loopback ingress, root-only secrets and bounded Docker logs. Low operational overhead and predictable credit use, but VM/disk/Redis failure can interrupt the entire deployment; it is not a high-availability or multi-region system. |
 | Same-origin release proxy | Routes admin and refund APIs before serving the browser entry points. Gateway SSE remains unbuffered. Demo issuance and chat have separate per-client and per-proxy limits. These controls complement the shared refund team's durable spend ceiling. PostgreSQL and Redis retain named volumes and have no published ports in the release topology. |
 | Public evaluator accounting | Atomic Redis provisioning limits handle short bursts. A PostgreSQL transaction guard serializes evaluator reservation admission and settlement against the existing usage windows. Requests retain their team policies and budgets and the lifetime cap incorporates spend from every evaluator team. [Decision record](docs/adr/0008-public-evaluator-accounting.md) |
 
@@ -163,7 +210,7 @@ Evaluation runs freeze a prompt/dataset selection, gateway route identity and pa
 1. **Where does the hot path end?** The client-facing path ends at response delivery. Authentication, RPM, guardrails, cache lookup, provider work, durable settlement and structured validation run on that path. Successful SSE sends `[DONE]` after settlement and can perform a bounded cache write after the terminal send. Trace publication and persistence run in the background.
 2. **How does the breaker open and close?** Redis opens it after the configured failure threshold. The first eligible request after cooldown obtains the half-open lease. Success closes it, failure reopens it and a neutral result releases the probe. Lease expiry allows a replacement probe. Epochs fence stale results. Routing can choose a compatible alternative before stream commitment.
 3. **How do you stop the cache from serving a wrong answer?** Start with a restricted informational grammar and an exact key scoped to tenant and compatibility. For semantic lookup, require cosine similarity and an exact anchor match before serving an unexpired, vetted entry. Tools, personalization, unsupported contexts, chaos and structured tasks bypass reuse.
-4. **What breaks first at 10× traffic?** Likely pressure points are upstream quotas and long concurrent streams, database connection pools and per-team lock contention during paid bursts, cosine scans as entries fill, and trace queue or worker throughput. Those are predictions. G2 must establish actual limits and p95 overhead under a reproducible load.
+4. **What breaks first at 10× traffic?** Likely pressure points are upstream quotas and long concurrent streams, database connection pools and per-team lock contention during paid bursts, cosine scans as entries fill, and trace queue or worker throughput. The paired GCP benchmark isolated provider timing and completed 4,000/4,000 sustained streams with 50 or more open streams. Median trial gateway-added DONE p95 was 2,514.846 ms closed-loop and 122.244 ms staggered after optimizations: both exceed the under-50 ms objective. Further SQL lock/CPU profiling and scaling are future work, not claimed performance gains.
 
 ## Refund reference service
 
@@ -214,3 +261,7 @@ See [conversational agent refactor](docs/reports/CONVERSATIONAL_AGENTS_REPORT.md
 ## MCP package and release boundary
 
 MCP Explorer and Platform Copilot now run from `tomato.platform_mcp` with the same uv lockfile and backend image as the other services. The process remains separate; it receives only the existing admin, MCP and Copilot credentials plus Redis and demo configuration. The host proxy and port 8090 remain unchanged. No gateway hot-path, tool contract, database migration or cache change is introduced. See [managed release cutover](docs/DEPLOYMENT.md#managed-mcp-cutover).
+
+## Submission operations
+
+The production release script builds immutable version-tagged backend and edge images, validates protected settings, backs up PostgreSQL, migrates and waits for health checks before advancing the release marker. The root-owned environment stays outside the Git checkout. IP-address TLS uses scheduled certificate renewal; the edge and MCP host bindings are loopback-only. Retain rollback images and protected backups. Operator smoke passed desktop judge/refund/Copilot and public evaluator APIs, while mobile sidebar remediation and final evaluator trace reconciliation remain open at this report's snapshot. [Final verification](docs/reports/FINAL_PRODUCTION_VERIFICATION.md) · [Deployment runbook](docs/DEPLOYMENT.md) · [Submission audit](docs/reports/SUBMISSION_COMPLIANCE_AUDIT.md).
